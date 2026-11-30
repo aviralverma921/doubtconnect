@@ -19,7 +19,6 @@ import { apiFetch } from '../api';
 import { COUNTRIES, validateClientPostalCode } from '../data/locations';
 
 interface Providers {
-  google: boolean;
   github: boolean;
   telegram: boolean;
   telegramBotUsername: string;
@@ -75,13 +74,9 @@ export const LoginPage: React.FC<{
     }
   };
 
-  const handleOAuth = (provider: 'google' | 'github') => {
+  const handleOAuth = (provider: 'github') => {
     if (providers && !providers[provider]) {
-      setError(
-        `${provider === 'google' ? 'Google' : 'GitHub'} OAuth is not configured on this server yet. Add ${
-          provider === 'google' ? 'GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET' : 'GITHUB_CLIENT_ID & GITHUB_CLIENT_SECRET'
-        } to .env.`
-      );
+      setError('GitHub OAuth is not configured on this server yet. Add GITHUB_CLIENT_ID & GITHUB_CLIENT_SECRET to .env.');
       return;
     }
     window.location.href = `/api/auth/${provider}`;
@@ -195,7 +190,7 @@ export const LoginPage: React.FC<{
           </button>
         </form>
 
-        {providers && (providers.google || providers.github || providers.telegram) && (
+        {providers && (providers.github || providers.telegram) && (
           <>
             <div className="relative my-6">
               <div className="absolute inset-0 flex items-center">
@@ -207,21 +202,6 @@ export const LoginPage: React.FC<{
             </div>
 
             <div className="flex flex-wrap gap-2.5">
-              {providers.google && (
-                <button
-                  type="button"
-                  onClick={() => handleOAuth('google')}
-                  className="flex-1 min-w-[100px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition"
-                >
-                  <svg className="w-4 h-4" viewBox="0 0 24 24">
-                    <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5a5.6 5.6 0 0 1-2.4 3.7v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z" />
-                    <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1A12 12 0 0 0 12 24z" />
-                    <path fill="#FBBC05" d="M5.3 14.2A7.2 7.2 0 0 1 5 12c0-.8.1-1.5.3-2.2V6.7H1.3A12 12 0 0 0 0 12c0 1.9.5 3.8 1.3 5.3l4-3.1z" />
-                    <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0A12 12 0 0 0 1.3 6.7l4 3.1c.9-2.9 3.6-5 6.7-5z" />
-                  </svg>
-                  Google
-                </button>
-              )}
               {providers.github && (
                 <button
                   type="button"

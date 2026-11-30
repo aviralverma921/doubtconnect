@@ -41,12 +41,16 @@ router.get(
       params.push(`%${cleanQ}%`, `%${normQ || cleanQ}%`, `%${cleanQ}%`, `%${cleanQ}%`);
     }
 
+    const orderSql = cleanQ
+      ? 'ORDER BY verified DESC, CASE WHEN LOWER(name) LIKE LOWER(?) THEN 0 ELSE 1 END ASC, name ASC'
+      : 'ORDER BY verified DESC, name ASC';
+    if (cleanQ) params.push(`%${cleanQ}%`);
     params.push(lim);
     const institutions = await db.all(
       `SELECT id, name, normalized_name, university, city, state, country, category, source, verified
        FROM colleges
        WHERE ${where.join(' AND ')}
-       ORDER BY verified DESC, name ASC
+       ${orderSql}
        LIMIT ?`,
       params
     );

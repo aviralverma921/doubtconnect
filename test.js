@@ -13,6 +13,7 @@ const { server, initApp } = require('./server');
 const { db, toPgPlaceholders } = require('./server/db');
 const { verifyTelegramAuth } = require('./server/security');
 const { setGeminiTestHandler } = require('./server/gemini');
+const { setMailTestHandler } = require('./server/mailer');
 
 // Always mock Gemini during automated tests so no real API quota is consumed
 const defaultGeminiMock = async ({ systemInstruction }) => {
@@ -616,14 +617,20 @@ async function run() {
         'GET /api/auth/telegram/callback sets session and redirects to /dashboard'
       );
 
-      // Exact oauth_state cookie matching rejects prefix/substring bypass
-      const oauthBadState = await fetch(base + '/api/auth/google/callback?code=x&state=abc', {
+      // Exact oauth_state cookie matching rejects prefix/substring bypass & Google OAuth is removed
+      const oauthBadState = await fetch(base + '/api/auth/github/callback?code=x&state=abc', {
         headers: { Cookie: 'oauth_state=abcdef' },
         redirect: 'manual',
       });
       ok(
         oauthBadState.status === 302 && (oauthBadState.headers.get('location') || '').includes('oauth_state_invalid'),
         'OAuth callback rejects prefix-matched oauth_state cookie'
+      );
+      const googleRemoved = await fetch(base + '/api/auth/google', { redirect: 'manual' });
+      const providersRes = await req('GET', '/api/auth/providers');
+      ok(
+        googleRemoved.status === 404 && !Object.prototype.hasOwnProperty.call(providersRes.data, 'google'),
+        'Google OAuth routes and provider flag removed'
       );
 
       // Telegram login rate limiting (20/5min)
@@ -673,6 +680,80 @@ async function run() {
         }
       }
       ok(aiRateLimited, 'AI endpoint per-user rate limit enforced');
+
+      // 13. Resend Email API Integration Tests (Mocked, zero real emails sent)
+      const prevResendKey = process.env.RESEND_API_KEY;
+      process.env.RESEND_API_KEY = 're_test_mocked_key_never_logged';
+      const sentPayloads = [];
+      setMailTestHandler(async (mail) => {
+        sentPayloads.push(mail);
+        return { data: { id: 're_email_123' } };
+      });
+
+      const resendReg = await req('POST', '/api/auth/register', {
+        fullName: 'Resend Tester',
+        username: 'resend_tester',
+        email: 'resend_test@lpu.in',
+        password: 'Password123!',
+        confirmPassword: 'Password123!',
+        educationLevel: 'College Student',
+        college: 'Lovely Professional University',
+        course: 'B.Tech CSE',
+        academicYear: '2nd Year',
+        country: 'India',
+        state: 'Punjab',
+        city: 'Phagwara',
+        postalCode: '144411',
+        termsAccepted: true,
+      });
+      ok(
+        resendReg.status === 201 &&
+          resendReg.data.emailSent === true &&
+          resendReg.data.emailConfigured === true &&
+          sentPayloads.length === 1 &&
+          sentPayloads[0].html.includes('DoubtConnect') &&
+          sentPayloads[0].html.includes('One-Time Verification Code'),
+        'Resend sends branded HTML verification OTP email on registration'
+      );
+
+      const resendForgot = await req('POST', '/api/auth/forgot-password', { email: 'resend_test@lpu.in' });
+      ok(
+        resendForgot.status === 200 &&
+          resendForgot.data.emailSent === true &&
+          sentPayloads.length === 2 &&
+          sentPayloads[1].subject.includes('Reset your DoubtConnect password') &&
+          sentPayloads[1].html.includes('Reset Password'),
+        'Resend sends branded HTML password-reset OTP email'
+      );
+
+      // Resend API error handling: returns sent:false safely without exposing RESEND_API_KEY or crashing
+      setMailTestHandler(async () => ({ error: { message: 'Resend rate limit exceeded' } }));
+      const resendErrReg = await req('POST', '/api/auth/register', {
+        fullName: 'Resend Error Tester',
+        username: 'resend_err_tester',
+        email: 'resend_err@lpu.in',
+        password: 'Password123!',
+        confirmPassword: 'Password123!',
+        educationLevel: 'College Student',
+        college: 'Lovely Professional University',
+        course: 'B.Tech CSE',
+        academicYear: '2nd Year',
+        country: 'India',
+        state: 'Punjab',
+        city: 'Phagwara',
+        postalCode: '144411',
+        termsAccepted: true,
+      });
+      ok(
+        resendErrReg.status === 201 &&
+          resendErrReg.data.emailSent === false &&
+          resendErrReg.data.mailMessage.includes('Resend rate limit exceeded') &&
+          !JSON.stringify(resendErrReg.data).includes('re_test_mocked_key_never_logged'),
+        'Resend API errors handled gracefully without exposing API key'
+      );
+      setMailTestHandler(null);
+      if (prevResendKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevResendKey;
     } catch (e) {
       console.error('TEST ERROR:', e);
       fail++;

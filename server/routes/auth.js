@@ -12,7 +12,7 @@ const {
   requireAuth,
   verifyTelegramAuth,
 } = require('../security');
-const { isSmtpConfigured, sendMail } = require('../mailer');
+const { isEmailConfigured, buildOtpEmailHtml, sendMail } = require('../mailer');
 
 const router = express.Router();
 const APP_URL = () => process.env.APP_URL || 'http://localhost:3000';
@@ -300,11 +300,11 @@ async function verifyOtpToken({ email, code, token, type }) {
 
 router.get('/providers', (_req, res) => {
   res.json({
-    google: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
     github: Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
     telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_BOT_USERNAME),
     telegramBotUsername: process.env.TELEGRAM_BOT_USERNAME || '',
-    smtp: isSmtpConfigured(),
+    email: isEmailConfigured(),
+    smtp: isEmailConfigured(),
     ai: Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY),
   });
 });
@@ -470,8 +470,15 @@ router.post(
       to: cleanEmail,
       subject: 'Verify your DoubtConnect email',
       text: `Welcome to DoubtConnect! Your verification OTP is ${code} (expires in 5 minutes), or open: ${verifyUrl}`,
-      html: `<p>Welcome to <strong>DoubtConnect</strong>!</p><p>Your verification OTP is: <strong>${code}</strong> (expires in 5 minutes).</p><p><a href="${verifyUrl}">Verify Email</a></p>`,
-    }).catch((err) => ({ sent: false, configured: true, reason: err.message }));
+      html: buildOtpEmailHtml({
+        title: 'Verify your DoubtConnect email',
+        subtitle: 'Welcome to DoubtConnect! Enter the 6-digit verification code below to activate your student account.',
+        code,
+        actionUrl: verifyUrl,
+        actionLabel: 'Verify Email Address',
+        expiresMinutes: 5,
+      }),
+    });
 
     setSessionCookie(res, userId, false);
     const user = await db.get(
@@ -481,7 +488,8 @@ router.post(
     res.status(201).json({
       user,
       emailSent: mailResult.sent,
-      smtpConfigured: isSmtpConfigured(),
+      emailConfigured: isEmailConfigured(),
+      smtpConfigured: isEmailConfigured(),
       cooldownSeconds: 60,
       mailMessage: mailResult.sent ? 'Verification OTP sent. Please check your inbox.' : mailResult.reason,
     });
@@ -519,13 +527,22 @@ router.post(
       to: req.user.email,
       subject: 'DoubtConnect verification OTP',
       text: `Your new verification OTP is ${issued.code} (expires in 5 minutes), or open: ${verifyUrl}`,
-    }).catch((err) => ({ sent: false, configured: true, reason: err.message }));
+      html: buildOtpEmailHtml({
+        title: 'Your DoubtConnect verification code',
+        subtitle: 'Use the 6-digit code below to verify your email address.',
+        code: issued.code,
+        actionUrl: verifyUrl,
+        actionLabel: 'Verify Email Address',
+        expiresMinutes: 5,
+      }),
+    });
 
     res.json({
       ok: true,
       emailSent: mailResult.sent,
+      emailConfigured: isEmailConfigured(),
       cooldownSeconds: issued.cooldownSeconds,
-      mailMessage: mailResult.reason || 'Verification OTP sent.',
+      mailMessage: mailResult.sent ? 'Verification OTP sent.' : mailResult.reason || 'Unable to send verification OTP.',
     });
   })
 );
@@ -593,7 +610,13 @@ router.post(
     }
     const user = await db.get('SELECT id, email FROM users WHERE LOWER(email) = ?', [cleanEmail]);
     if (!user) {
-      return res.json({ ok: true, message: genericMsg, smtpConfigured: isSmtpConfigured(), cooldownSeconds: 60 });
+      return res.json({
+        ok: true,
+        message: genericMsg,
+        emailConfigured: isEmailConfigured(),
+        smtpConfigured: isEmailConfigured(),
+        cooldownSeconds: 60,
+      });
     }
     const issued = await issueOtpToken(user.id, user.email, 'reset_password');
     if (issued.limited) {
@@ -604,15 +627,25 @@ router.post(
       to: user.email,
       subject: 'Reset your DoubtConnect password',
       text: `Your password reset OTP is ${issued.code} (valid for 5 minutes, single-use), or open: ${resetUrl}`,
-    }).catch(() => ({ sent: false }));
+      html: buildOtpEmailHtml({
+        title: 'Reset your DoubtConnect password',
+        subtitle: 'We received a request to reset your password. Use the single-use code below to continue.',
+        code: issued.code,
+        actionUrl: resetUrl,
+        actionLabel: 'Reset Password',
+        expiresMinutes: 5,
+      }),
+    });
 
     res.json({
       ok: true,
+      emailSent: mailResult.sent,
       cooldownSeconds: issued.cooldownSeconds,
       message: mailResult.sent
         ? genericMsg
-        : `${genericMsg} (Note: SMTP is not configured in .env, so no email could be dispatched.)`,
-      smtpConfigured: isSmtpConfigured(),
+        : `${genericMsg} (Note: Email delivery is unavailable: ${mailResult.reason || 'RESEND_API_KEY not configured.'})`,
+      emailConfigured: isEmailConfigured(),
+      smtpConfigured: isEmailConfigured(),
     });
   })
 );
@@ -629,81 +662,6 @@ router.post(
 
     await db.run('UPDATE users SET password_hash = ? WHERE id = ?', [hashPassword(String(newPassword)), result.row.user_id]);
     res.json({ ok: true, message: 'Password has been reset successfully.' });
-  })
-);
-
-router.get('/google', (_req, res) => {
-  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
-    return res.status(503).json({
-      error: 'Google OAuth is not configured. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_CALLBACK_URL in .env.',
-    });
-  }
-  const state = crypto.randomBytes(16).toString('hex');
-  res.cookie('oauth_state', state, { httpOnly: true, sameSite: 'lax', maxAge: 10 * 60 * 1000 });
-  const params = new URLSearchParams({
-    client_id: process.env.GOOGLE_CLIENT_ID,
-    redirect_uri: process.env.GOOGLE_CALLBACK_URL || `${APP_URL()}/api/auth/google/callback`,
-    response_type: 'code',
-    scope: 'openid email profile',
-    state,
-    prompt: 'select_account',
-  });
-  res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
-});
-
-router.get(
-  '/google/callback',
-  asyncHandler(async (req, res) => {
-    try {
-      const { code, state } = req.query;
-      const cookies = parseCookies(req);
-      res.clearCookie('oauth_state');
-      if (!code || !state || !cookies.oauth_state || cookies.oauth_state !== String(state)) {
-        return res.redirect('/login?error=oauth_state_invalid');
-      }
-      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          code: String(code),
-          client_id: process.env.GOOGLE_CLIENT_ID,
-          client_secret: process.env.GOOGLE_CLIENT_SECRET,
-          redirect_uri: process.env.GOOGLE_CALLBACK_URL || `${APP_URL()}/api/auth/google/callback`,
-          grant_type: 'authorization_code',
-        }),
-      });
-      const tokenData = await tokenRes.json();
-      if (!tokenData.access_token) return res.redirect('/login?error=google_token_failed');
-
-      const profileRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-        headers: { Authorization: `Bearer ${tokenData.access_token}` },
-      });
-      const g = await profileRes.json();
-      if (!g.email) return res.redirect('/login?error=google_no_email');
-
-      const now = Date.now();
-      let user = await db.get('SELECT * FROM users WHERE LOWER(email) = ?', [g.email.toLowerCase()]);
-      if (!user) {
-        const userId = uid('s');
-        await db.run(
-          `INSERT INTO users (id, email, full_name, role, provider, provider_id, email_verified, avatar_url, created_at, last_login_at)
-           VALUES (?, ?, ?, 'student', 'google', ?, 1, ?, ?, ?)`,
-          [userId, g.email.toLowerCase(), g.name || g.email.split('@')[0], String(g.id), g.picture || '', now, now]
-        );
-        await ensureProfileAndGamification(userId);
-        user = { id: userId };
-      } else {
-        await db.run(
-          "UPDATE users SET last_login_at = ?, email_verified = 1, avatar_url = COALESCE(NULLIF(avatar_url, ''), ?) WHERE id = ?",
-          [now, g.picture || '', user.id]
-        );
-        await ensureProfileAndGamification(user.id);
-      }
-      setSessionCookie(res, user.id, true);
-      res.redirect('/dashboard');
-    } catch {
-      res.redirect('/login?error=google_oauth_error');
-    }
   })
 );
 
