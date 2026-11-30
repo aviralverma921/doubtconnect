@@ -421,7 +421,7 @@ router.post(
 
     await db.run(
       `INSERT INTO users (id, email, username, password_hash, full_name, mobile_country_code, mobile_number, date_of_birth, role, provider, email_verified, avatar_url, created_at, last_login_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'email', 0, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'email', 1, ?, ?, ?)`,
       [
         userId,
         cleanEmail,
@@ -464,22 +464,6 @@ router.post(
       bio,
     });
 
-    const { rawToken, code } = await issueOtpToken(userId, cleanEmail, 'verify_email', { skipLimits: true });
-    const verifyUrl = `${APP_URL()}/verify-email?token=${rawToken}`;
-    const mailResult = await sendMail({
-      to: cleanEmail,
-      subject: 'Verify your DoubtConnect email',
-      text: `Welcome to DoubtConnect! Your verification OTP is ${code} (expires in 5 minutes), or open: ${verifyUrl}`,
-      html: buildOtpEmailHtml({
-        title: 'Verify your DoubtConnect email',
-        subtitle: 'Welcome to DoubtConnect! Enter the 6-digit verification code below to activate your student account.',
-        code,
-        actionUrl: verifyUrl,
-        actionLabel: 'Verify Email Address',
-        expiresMinutes: 5,
-      }),
-    });
-
     setSessionCookie(res, userId, false);
     const user = await db.get(
       'SELECT id, email, full_name, role, provider, email_verified, avatar_url, created_at FROM users WHERE id = ?',
@@ -487,11 +471,11 @@ router.post(
     );
     res.status(201).json({
       user,
-      emailSent: mailResult.sent,
+      emailVerificationRequired: false,
+      emailSent: false,
       emailConfigured: isEmailConfigured(),
       smtpConfigured: isEmailConfigured(),
-      cooldownSeconds: 60,
-      mailMessage: mailResult.sent ? 'Verification OTP sent. Please check your inbox.' : mailResult.reason,
+      mailMessage: 'Account created and verified.',
     });
   })
 );

@@ -167,7 +167,13 @@ async function run() {
         role: 'student',
         termsAccepted: true,
       });
-      ok(r1.status === 201 && r1.data.user.email === 'riya@lpu.in', 'student registration');
+      ok(
+        r1.status === 201 &&
+          r1.data.user.email === 'riya@lpu.in' &&
+          r1.data.user.email_verified === 1 &&
+          r1.data.emailVerificationRequired === false,
+        'student registration auto-verifies account without OTP'
+      );
       const stuCookie = r1.cookie;
 
       const dup = await req('POST', '/api/auth/register', {
@@ -296,13 +302,9 @@ async function run() {
       const out = await req('POST', '/api/auth/logout', {}, stuCookie);
       ok(out.status === 200 && out.data.ok === true, 'logout succeeds');
 
-      // 8. OTP Security: Cooldown, Concurrent Requests, Expiry, Latest-Only, 5/hr Limit, 5 Attempts Limit
+      // 8. OTP Security (Password Reset): Cooldown, Concurrent Requests, Expiry, Latest-Only, 5/hr Limit, 5 Attempts Limit
       const { hashToken } = require('./server/security');
-      // 8a. 60s cooldown on resend-verification right after registration
-      const resendCool = await req('POST', '/api/auth/resend-verification', {}, stuCookie);
-      ok(resendCool.status === 429 && resendCool.data.retryAfter > 0, '60s OTP resend cooldown enforced');
-
-      // 8b. Concurrent forgot-password requests (race condition protection: only 1 succeeds, rest 429)
+      // 8a. Concurrent forgot-password requests (race condition protection: only 1 succeeds, rest 429)
       const concurrent = await Promise.all(
         [1, 2, 3, 4, 5].map(() => req('POST', '/api/auth/forgot-password', { email: 'riya@lpu.in' }))
       );
@@ -310,24 +312,28 @@ async function run() {
       const blockedCount = concurrent.filter((r) => r.status === 429).length;
       ok(okCount === 1 && blockedCount === 4, 'concurrent OTP requests serialized (1 allowed, 4 blocked)');
 
-      // 8c. Only latest OTP valid & 5-minute expiry check
+      // 8b. 60s cooldown on forgot-password right after issuing OTP
+      const resetCool = await req('POST', '/api/auth/forgot-password', { email: 'riya@lpu.in' });
+      ok(resetCool.status === 429 && resetCool.data.retryAfter > 0, '60s OTP resend cooldown enforced');
+
+      // 8c. Only latest OTP valid & 5-minute expiry check (using aarav@lpu.in so reset_cd doesn't block)
       const now = Date.now();
-      await db.run('DELETE FROM auth_tokens WHERE email = ?', ['riya@lpu.in']);
+      await db.run('DELETE FROM auth_tokens WHERE email = ?', ['aarav@lpu.in']);
       await db.run(
         `INSERT INTO auth_tokens (id, user_id, email, type, token_hash, code_hash, attempts, expires_at, created_at)
-         VALUES (?, ?, ?, 'verify_email', ?, ?, 0, ?, ?)`,
-        ['tok_old', r1.data.user.id, 'riya@lpu.in', hashToken('t_old'), hashToken('111111'), now + 300000, now - 70000]
+         VALUES (?, ?, ?, 'reset_password', ?, ?, 0, ?, ?)`,
+        ['tok_old', helperId, 'aarav@lpu.in', hashToken('t_old'), hashToken('111111'), now + 300000, now - 70000]
       );
-      const resendOk = await req('POST', '/api/auth/resend-verification', {}, stuCookie);
+      const resendOk = await req('POST', '/api/auth/forgot-password', { email: 'aarav@lpu.in' });
       ok(resendOk.status === 200, 'resend succeeds after 60s cooldown');
-      const oldTry = await req('POST', '/api/auth/verify-email', { email: 'riya@lpu.in', code: '111111' });
+      const oldTry = await req('POST', '/api/auth/reset-password', { email: 'aarav@lpu.in', code: '111111', newPassword: 'NewPassword123!' });
       ok(oldTry.status === 400, 'previous OTP invalidated when new OTP issued');
 
       // 8d. 5 incorrect OTP verification attempts lock out the OTP
-      await db.run('UPDATE auth_tokens SET attempts = 0 WHERE email = ? AND used_at IS NULL', ['riya@lpu.in']);
+      await db.run('UPDATE auth_tokens SET attempts = 0 WHERE email = ? AND used_at IS NULL', ['aarav@lpu.in']);
       let fifthStatus = 0;
       for (let i = 1; i <= 5; i++) {
-        const bad = await req('POST', '/api/auth/verify-email', { email: 'riya@lpu.in', code: '000000' });
+        const bad = await req('POST', '/api/auth/reset-password', { email: 'aarav@lpu.in', code: '000000', newPassword: 'NewPassword123!' });
         if (i === 5) fifthStatus = bad.status;
       }
       ok(fifthStatus === 429, '5th incorrect OTP attempt locks out OTP with 429');
@@ -335,22 +341,31 @@ async function run() {
       // 8e. Expired OTP (> 5 min) rejected
       await db.run(
         `INSERT INTO auth_tokens (id, user_id, email, type, token_hash, code_hash, attempts, expires_at, created_at)
-         VALUES (?, ?, ?, 'verify_email', ?, ?, 0, ?, ?)`,
-        ['tok_exp', r1.data.user.id, 'riya@lpu.in', hashToken('t_exp'), hashToken('222222'), now - 1000, now - 301000]
+         VALUES (?, ?, ?, 'reset_password', ?, ?, 0, ?, ?)`,
+        ['tok_exp', helperId, 'aarav@lpu.in', hashToken('t_exp'), hashToken('222222'), now - 1000, now - 301000]
       );
-      const expTry = await req('POST', '/api/auth/verify-email', { email: 'riya@lpu.in', code: '222222' });
+      const expTry = await req('POST', '/api/auth/reset-password', { email: 'aarav@lpu.in', code: '222222', newPassword: 'NewPassword123!' });
       ok(expTry.status === 400, 'expired OTP rejected');
 
       // 8f. Hourly limit (5 per hour) enforced
-      await db.run('DELETE FROM auth_tokens WHERE email = ?', ['riya@lpu.in']);
+      const hrUser = await req('POST', '/api/auth/register', {
+        fullName: 'Hourly Limit User',
+        email: 'hrlimit@lpu.in',
+        password: 'Password123!',
+        confirmPassword: 'Password123!',
+        college: 'LPU',
+        course: 'B.Tech CSE',
+        academicYear: '2nd Year',
+        termsAccepted: true,
+      });
       for (let i = 0; i < 5; i++) {
         await db.run(
           `INSERT INTO auth_tokens (id, user_id, email, type, token_hash, code_hash, attempts, expires_at, created_at)
-           VALUES (?, ?, ?, 'verify_email', ?, ?, 0, ?, ?)`,
-          [`tok_hr_${i}`, r1.data.user.id, 'riya@lpu.in', hashToken(`th_${i}`), hashToken('333333'), now + 100000, now - (i + 2) * 70000]
+           VALUES (?, ?, ?, 'reset_password', ?, ?, 0, ?, ?)`,
+          [`tok_hr_${i}`, hrUser.data.user.id, 'hrlimit@lpu.in', hashToken(`th_${i}`), hashToken('333333'), now + 100000, now - (i + 2) * 70000]
         );
       }
-      const hrLimit = await req('POST', '/api/auth/resend-verification', {}, stuCookie);
+      const hrLimit = await req('POST', '/api/auth/forgot-password', { email: 'hrlimit@lpu.in' });
       ok(hrLimit.status === 429 && hrLimit.data.error.includes('5 requests per hour'), '5 per hour OTP limit enforced');
 
       // 9. Comprehensive Student Onboarding Tests
@@ -708,27 +723,28 @@ async function run() {
       });
       ok(
         resendReg.status === 201 &&
-          resendReg.data.emailSent === true &&
-          resendReg.data.emailConfigured === true &&
-          sentPayloads.length === 1 &&
-          sentPayloads[0].html.includes('DoubtConnect') &&
-          sentPayloads[0].html.includes('One-Time Verification Code'),
-        'Resend sends branded HTML verification OTP email on registration'
+          resendReg.data.user.email_verified === 1 &&
+          resendReg.data.emailSent === false &&
+          sentPayloads.length === 0,
+        'registration completes without sending OTP email'
       );
+
+      const resendRegLogin = await req('POST', '/api/auth/login', { email: 'resend_test@lpu.in', password: 'Password123!' });
+      ok(resendRegLogin.status === 200 && resendRegLogin.data.user.email_verified === 1, 'immediate login succeeds after registration');
 
       const resendForgot = await req('POST', '/api/auth/forgot-password', { email: 'resend_test@lpu.in' });
       ok(
         resendForgot.status === 200 &&
           resendForgot.data.emailSent === true &&
-          sentPayloads.length === 2 &&
-          sentPayloads[1].subject.includes('Reset your DoubtConnect password') &&
-          sentPayloads[1].html.includes('Reset Password'),
+          sentPayloads.length === 1 &&
+          sentPayloads[0].subject.includes('Reset your DoubtConnect password') &&
+          sentPayloads[0].html.includes('DoubtConnect') &&
+          sentPayloads[0].html.includes('Reset Password'),
         'Resend sends branded HTML password-reset OTP email'
       );
 
       // Resend API error handling: returns sent:false safely without exposing RESEND_API_KEY or crashing
-      setMailTestHandler(async () => ({ error: { message: 'Resend rate limit exceeded' } }));
-      const resendErrReg = await req('POST', '/api/auth/register', {
+      const resendErrUser = await req('POST', '/api/auth/register', {
         fullName: 'Resend Error Tester',
         username: 'resend_err_tester',
         email: 'resend_err@lpu.in',
@@ -744,11 +760,14 @@ async function run() {
         postalCode: '144411',
         termsAccepted: true,
       });
+      setMailTestHandler(async () => ({ error: { message: 'Resend rate limit exceeded' } }));
+      const resendErrForgot = await req('POST', '/api/auth/forgot-password', { email: 'resend_err@lpu.in' });
       ok(
-        resendErrReg.status === 201 &&
-          resendErrReg.data.emailSent === false &&
-          resendErrReg.data.mailMessage.includes('Resend rate limit exceeded') &&
-          !JSON.stringify(resendErrReg.data).includes('re_test_mocked_key_never_logged'),
+        resendErrUser.status === 201 &&
+          resendErrForgot.status === 200 &&
+          resendErrForgot.data.emailSent === false &&
+          resendErrForgot.data.message.includes('Resend rate limit exceeded') &&
+          !JSON.stringify(resendErrForgot.data).includes('re_test_mocked_key_never_logged'),
         'Resend API errors handled gracefully without exposing API key'
       );
 

@@ -23,7 +23,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { apiFetch, Gamification, User, UserProfile } from './api';
-import { ForgotPasswordPage, LoginPage, RegisterPage, VerifyEmailPage } from './components/AuthPages';
+import { ForgotPasswordPage, LoginPage, RegisterPage } from './components/AuthPages';
 import { CommunityPage } from './components/CommunityPage';
 import { BrainGymPage } from './components/BrainGymPage';
 import { AiBuddyPage, AskDoubtPage, DoubtsListAndDetailPage } from './components/DoubtConnectPages';
@@ -157,13 +157,10 @@ export function App() {
     return <LoginPage onSuccess={() => { loadMe(); navigate('/dashboard'); }} navigate={navigate} />;
   }
   if (route === '/register') {
-    return <RegisterPage onSuccess={() => { loadMe(); navigate('/verify-email'); }} navigate={navigate} />;
+    return <RegisterPage onSuccess={() => { loadMe(); navigate('/dashboard'); }} navigate={navigate} />;
   }
   if (route === '/forgot-password' || route === '/reset-password') {
     return <ForgotPasswordPage navigate={navigate} />;
-  }
-  if (route === '/verify-email' && user) {
-    return <VerifyEmailPage email={user.email || ''} onVerified={() => { loadMe(); navigate('/dashboard'); }} />;
   }
 
   // Guest Landing Page
@@ -294,14 +291,7 @@ export function App() {
           <span className="text-xs font-semibold text-indigo-600">{gamification?.xp || 0} XP</span>
         </header>
 
-        {!user.email_verified && (
-          <div className="bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800 px-6 py-2.5 flex items-center justify-between text-xs text-amber-800 dark:text-amber-300">
-            <span className="flex items-center gap-2"><ShieldAlert className="w-4 h-4" /> Please verify your email address to unlock full platform features.</span>
-            <button onClick={() => navigate('/verify-email')} className="font-semibold underline">Verify Now</button>
-          </div>
-        )}
-
-        {user.email_verified === 1 && !profile?.college_name && !profile?.school_name && !profile?.course && currentPath !== '/profile' && (
+        {!profile?.college_name && !profile?.school_name && !profile?.course && currentPath !== '/profile' && (
           <div className="bg-indigo-50 dark:bg-indigo-950/40 border-b border-indigo-200 dark:border-indigo-800 px-6 py-2.5 flex items-center justify-between text-xs text-indigo-800 dark:text-indigo-300">
             <span>Complete your academic profile (college, course &amp; skills) to connect with classmates and peer helpers.</span>
             <button onClick={() => navigate('/profile')} className="font-semibold underline shrink-0 ml-3">Complete Profile</button>
