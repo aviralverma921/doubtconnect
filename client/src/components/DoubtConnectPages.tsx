@@ -10,6 +10,11 @@ import {
   FileText,
   Lock,
   Users,
+  ThumbsUp,
+  Trophy,
+  MessageCircle,
+  Flag,
+  Edit3,
 } from 'lucide-react';
 import { apiFetch, User } from '../api';
 
@@ -137,6 +142,16 @@ export const AskDoubtPage: React.FC<{
   );
 };
 
+const STAR_MEANINGS: Record<number, string> = {
+  1: 'Not Helpful',
+  2: 'Needs Improvement',
+  3: 'Average',
+  4: 'Very Helpful',
+  5: 'Excellent',
+};
+
+const REPORT_CATEGORIES = ['Spam', 'Incorrect information', 'Abusive content', 'Copied content', 'Other'];
+
 export const DoubtsListAndDetailPage: React.FC<{
   user: User;
   selectedDoubtId: string | null;
@@ -148,11 +163,23 @@ export const DoubtsListAndDetailPage: React.FC<{
   const [q, setQ] = useState('');
   const [mineOnly, setMineOnly] = useState(false);
   const [detail, setDetail] = useState<any>(null);
+  const [answers, setAnswers] = useState<any[]>([]);
   const [helpers, setHelpers] = useState<any[]>([]);
   const [messages, setMessages] = useState<any[]>([]);
   const [msgInput, setMsgInput] = useState('');
   const [rating, setRating] = useState(5);
   const [feedback, setFeedback] = useState('');
+  const [answerContent, setAnswerContent] = useState('');
+  const [answerLoading, setAnswerLoading] = useState(false);
+  const [actionMsg, setActionMsg] = useState('');
+  const [actionErr, setActionErr] = useState('');
+  const [hoverStars, setHoverStars] = useState<Record<string, number>>({});
+  const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
+  const [editingAnswerId, setEditingAnswerId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [reportTarget, setReportTarget] = useState<{ type: 'answer' | 'comment'; id: string } | null>(null);
+  const [reportCategory, setReportCategory] = useState(REPORT_CATEGORIES[0]);
+  const [reportDetails, setReportDetails] = useState('');
 
   const loadList = async () => {
     const qs = new URLSearchParams({ ...(q ? { q } : {}), ...(mineOnly ? { mine: '1' } : {}) }).toString();
@@ -161,8 +188,9 @@ export const DoubtsListAndDetailPage: React.FC<{
   };
 
   const loadDetail = async (id: string) => {
-    const res = await apiFetch<{ doubt: any }>(`/api/doubts/${id}`);
+    const res = await apiFetch<{ doubt: any; answers?: any[] }>(`/api/doubts/${id}`);
     setDetail(res.doubt);
+    setAnswers(res.answers || []);
     if (res.doubt.status === 'Matching') {
       const h = await apiFetch<{ helpers: any[] }>(`/api/doubts/${id}/helpers`);
       setHelpers(h.helpers);
@@ -326,7 +354,7 @@ export const DoubtsListAndDetailPage: React.FC<{
           </div>
         )}
 
-        {isAuthor && detail.status === 'Resolved' && !detail.answer && (
+        {isAuthor && detail.status === 'Resolved' && !detail.answer && answers.length === 0 && (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3">
             <h3 className="font-bold flex items-center gap-2"><Star className="w-4 h-4 text-amber-500" /> Rate Helper Explanation</h3>
             <select value={rating} onChange={(e) => setRating(Number(e.target.value))} className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm">
@@ -344,6 +372,389 @@ export const DoubtsListAndDetailPage: React.FC<{
             </button>
           </div>
         )}
+
+        {/* Open Community Answers Section */}
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-bold flex items-center gap-2">
+              <MessageCircle className="w-5 h-5 text-indigo-600" />
+              Community Answers ({answers.length})
+            </h2>
+          </div>
+
+          {actionErr && <p className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-sm">{actionErr}</p>}
+          {actionMsg && <p className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-sm">{actionMsg}</p>}
+
+          {answers.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500">
+              No answers yet. {!isAuthor ? 'Be the first to help and earn +5 XP!' : 'Other students can post answers here shortly.'}
+            </div>
+          ) : (
+            answers.map((a) => {
+              const isMyAnswer = a.author_id === user.id;
+              const activeHover = hoverStars[a.id] || 0;
+              const displayStar = activeHover || a.my_rating || 0;
+              return (
+                <div
+                  key={a.id}
+                  className={`bg-white dark:bg-slate-900 rounded-2xl p-5 sm:p-6 space-y-4 border transition ${
+                    a.is_accepted
+                      ? 'border-emerald-400 dark:border-emerald-700 ring-1 ring-emerald-400/40'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  {Boolean(a.is_accepted) && (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
+                      <Trophy className="w-3.5 h-3.5" /> Accepted Answer
+                    </div>
+                  )}
+
+                  <div className="flex items-start justify-between gap-3 flex-wrap">
+                    <div className="flex items-center gap-3">
+                      {a.author_avatar ? (
+                        <img src={a.author_avatar} alt={a.author_name} className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700" />
+                      ) : (
+                        <div className="w-10 h-10 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-bold text-sm">
+                          {String(a.author_name || 'S')[0].toUpperCase()}
+                        </div>
+                      )}
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-sm">{a.author_name}</span>
+                          {a.author_username && <span className="text-xs text-slate-400">@{a.author_username}</span>}
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
+                            Lvl {a.author_level} · {a.author_title}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {a.author_xp} XP · {a.author_reputation} Rep · {a.author_accepted_count || 0} accepted
+                          {a.author_college ? ` · ${a.author_college}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs text-slate-400">
+                      <span>{new Date(a.created_at).toLocaleDateString()}</span>
+                      {isMyAnswer && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingAnswerId(a.id);
+                            setEditingText(a.content);
+                          }}
+                          className="inline-flex items-center gap-1 text-indigo-600 hover:underline"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> Edit
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {editingAnswerId === a.id ? (
+                    <div className="space-y-2">
+                      <textarea
+                        rows={4}
+                        value={editingText}
+                        onChange={(e) => setEditingText(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setActionErr('');
+                            try {
+                              const r = await apiFetch<{ answers: any[] }>(`/api/doubts/answers/${a.id}`, {
+                                method: 'PUT',
+                                body: JSON.stringify({ content: editingText }),
+                              });
+                              setAnswers(r.answers);
+                              setEditingAnswerId(null);
+                            } catch (e: any) {
+                              setActionErr(e.message);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold"
+                        >
+                          Save Edit
+                        </button>
+                        <button type="button" onClick={() => setEditingAnswerId(null)} className="px-3 py-1.5 rounded-xl border text-xs">
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">{a.content}</p>
+                  )}
+
+                  {/* Actions: Helpful Vote, Accept Answer, Report */}
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isMyAnswer}
+                        title={isMyAnswer ? 'You cannot vote on your own answer' : 'Mark as helpful'}
+                        onClick={async () => {
+                          setActionErr('');
+                          try {
+                            const r = await apiFetch<{ answers: any[] }>(`/api/doubts/answers/${a.id}/vote`, { method: 'POST' });
+                            setAnswers(r.answers);
+                          } catch (e: any) {
+                            setActionErr(e.message);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition disabled:opacity-50 ${
+                          a.my_helpful_vote
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <ThumbsUp className="w-3.5 h-3.5" /> Helpful ({a.helpful_count || 0})
+                      </button>
+
+                      {isAuthor && !isMyAnswer && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setActionErr('');
+                            setActionMsg('');
+                            try {
+                              const r = await apiFetch<any>(`/api/doubts/answers/${a.id}/accept`, { method: 'POST' });
+                              setAnswers(r.answers);
+                              if (r.doubt) setDetail(r.doubt);
+                              if (r.unlocked?.length) onBadgesUnlocked(r.unlocked);
+                              setActionMsg(r.accepted ? 'Answer marked as Accepted (+25 XP awarded to author)!' : 'Accepted status removed.');
+                            } catch (e: any) {
+                              setActionErr(e.message);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                            a.is_accepted
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'border-emerald-300 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                          }`}
+                        >
+                          <Trophy className="w-3.5 h-3.5" /> {a.is_accepted ? 'Accepted Answer' : 'Accept Answer'}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3 text-xs text-slate-500">
+                      <span className="inline-flex items-center gap-1 font-medium">
+                        <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
+                        {a.rating_count > 0 ? `${Number(a.avg_rating).toFixed(1)} (${a.rating_count} ${a.rating_count === 1 ? 'rating' : 'ratings'})` : 'No ratings yet'}
+                      </span>
+                      {!isMyAnswer && (
+                        <button
+                          type="button"
+                          onClick={() => setReportTarget({ type: 'answer', id: a.id })}
+                          className="inline-flex items-center gap-1 text-slate-400 hover:text-rose-600"
+                        >
+                          <Flag className="w-3.5 h-3.5" /> Report
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Interactive Star Rating for Question Owner */}
+                  {isAuthor && !isMyAnswer && (
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">Rate this answer</p>
+                        <p className="text-[11px] text-slate-500">
+                          {displayStar ? `${displayStar} Star${displayStar > 1 ? 's' : ''} = ${STAR_MEANINGS[displayStar]}` : 'Select a star rating'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1" onMouseLeave={() => setHoverStars((p) => ({ ...p, [a.id]: 0 }))}>
+                        {[1, 2, 3, 4, 5].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onMouseEnter={() => setHoverStars((p) => ({ ...p, [a.id]: n }))}
+                            onClick={async () => {
+                              setActionErr('');
+                              setActionMsg('');
+                              try {
+                                const r = await apiFetch<any>(`/api/doubts/answers/${a.id}/rate`, {
+                                  method: 'POST',
+                                  body: JSON.stringify({ rating: n }),
+                                });
+                                setAnswers(r.answers);
+                                setActionMsg(`Rated ${n}★ (${STAR_MEANINGS[n]})!`);
+                              } catch (e: any) {
+                                setActionErr(e.message);
+                              }
+                            }}
+                            title={`${n} Star${n > 1 ? 's' : ''} = ${STAR_MEANINGS[n]}`}
+                            className="p-1 transition-transform hover:scale-125 focus:outline-none"
+                          >
+                            <Star
+                              className={`w-5 h-5 transition-colors ${
+                                n <= displayStar ? 'text-amber-400 fill-amber-400' : 'text-slate-300 dark:text-slate-600'
+                              }`}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Comments below Answer */}
+                  <div className="pt-2 space-y-2.5">
+                    {(a.comments || []).map((c: any) => (
+                      <div key={c.id} className="pl-3 border-l-2 border-slate-200 dark:border-slate-700 text-xs space-y-0.5 flex items-start justify-between gap-2">
+                        <div>
+                          <span className="font-semibold text-slate-700 dark:text-slate-300">{c.author_name}</span>
+                          <span className="text-slate-400 ml-1.5">Lvl {c.author_level} · {new Date(c.created_at).toLocaleString()}</span>
+                          <p className="text-slate-600 dark:text-slate-400 mt-0.5">{c.content}</p>
+                        </div>
+                        {c.author_id !== user.id && (
+                          <button
+                            type="button"
+                            onClick={() => setReportTarget({ type: 'comment', id: c.id })}
+                            className="text-slate-400 hover:text-rose-600 shrink-0"
+                            title="Report comment"
+                          >
+                            <Flag className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const txt = (commentInputs[a.id] || '').trim();
+                        if (txt.length < 2) return;
+                        setActionErr('');
+                        try {
+                          const r = await apiFetch<{ answers: any[] }>(`/api/doubts/answers/${a.id}/comments`, {
+                            method: 'POST',
+                            body: JSON.stringify({ content: txt }),
+                          });
+                          setAnswers(r.answers);
+                          setCommentInputs((p) => ({ ...p, [a.id]: '' }));
+                        } catch (err: any) {
+                          setActionErr(err.message);
+                        }
+                      }}
+                      className="flex gap-2 pt-1"
+                    >
+                      <input
+                        value={commentInputs[a.id] || ''}
+                        onChange={(e) => setCommentInputs((p) => ({ ...p, [a.id]: e.target.value }))}
+                        placeholder="Ask for clarification or comment..."
+                        className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                      />
+                      <button type="submit" className="px-3 py-1.5 rounded-xl bg-slate-800 dark:bg-slate-700 text-white text-xs font-semibold">
+                        Comment
+                      </button>
+                    </form>
+                  </div>
+                </div>
+              );
+            })
+          )}
+
+          {/* Report Modal / Inline Box */}
+          {reportTarget && (
+            <div className="bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 rounded-2xl p-5 space-y-3">
+              <h4 className="font-bold text-sm flex items-center gap-2 text-rose-600">
+                <Flag className="w-4 h-4" /> Report {reportTarget.type}
+              </h4>
+              <select
+                value={reportCategory}
+                onChange={(e) => setReportCategory(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+              >
+                {REPORT_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+              </select>
+              <textarea
+                rows={2}
+                value={reportDetails}
+                onChange={(e) => setReportDetails(e.target.value)}
+                placeholder="Optional details for moderators..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setActionErr('');
+                    setActionMsg('');
+                    try {
+                      await apiFetch('/api/doubts/report', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          targetType: reportTarget.type,
+                          targetId: reportTarget.id,
+                          category: reportCategory,
+                          details: reportDetails,
+                        }),
+                      });
+                      setReportTarget(null);
+                      setReportDetails('');
+                      setActionMsg('Report submitted for review.');
+                    } catch (e: any) {
+                      setActionErr(e.message);
+                    }
+                  }}
+                  className="px-4 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold"
+                >
+                  Submit Report
+                </button>
+                <button type="button" onClick={() => setReportTarget(null)} className="px-4 py-1.5 rounded-xl border text-xs">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Submit Community Answer Form */}
+          {!isAuthor && !answers.some((a) => a.author_id === user.id) && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setActionErr('');
+                setActionMsg('');
+                setAnswerLoading(true);
+                try {
+                  const localDate = new Date().toLocaleDateString('en-CA');
+                  const r = await apiFetch<any>(`/api/doubts/${detail.id}/answers`, {
+                    method: 'POST',
+                    body: JSON.stringify({ content: answerContent, localDate }),
+                  });
+                  setAnswers(r.answers);
+                  setAnswerContent('');
+                  setActionMsg('Answer submitted! You earned +5 XP.');
+                  if (r.unlocked?.length) onBadgesUnlocked(r.unlocked);
+                } catch (err: any) {
+                  setActionErr(err.message);
+                } finally {
+                  setAnswerLoading(false);
+                }
+              }}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3"
+            >
+              <h3 className="font-bold text-sm">Your Answer (+5 XP)</h3>
+              <textarea
+                required
+                minLength={10}
+                rows={4}
+                value={answerContent}
+                onChange={(e) => setAnswerContent(e.target.value)}
+                placeholder="Write a clear, helpful explanation (at least 10 characters)..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+              />
+              <button
+                type="submit"
+                disabled={answerLoading}
+                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold disabled:opacity-60"
+              >
+                {answerLoading ? 'Submitting...' : 'Post Answer'}
+              </button>
+            </form>
+          )}
+        </div>
       </div>
     );
   }
@@ -353,7 +764,7 @@ export const DoubtsListAndDetailPage: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Doubts & Peer Helpers</h1>
-          <p className="text-sm text-slate-500">Browse community doubts, accept requests, or track your own questions.</p>
+          <p className="text-sm text-slate-500">Browse community doubts, answer any question to earn XP, or track your own questions.</p>
         </div>
         <label className="flex items-center gap-2 text-sm cursor-pointer">
           <input type="checkbox" checked={mineOnly} onChange={(e) => setMineOnly(e.target.checked)} className="rounded text-indigo-600" />
@@ -377,11 +788,20 @@ export const DoubtsListAndDetailPage: React.FC<{
             <button key={d.id} onClick={() => onSelectDoubt(d.id)} className="w-full text-left p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 flex items-center justify-between gap-4 transition">
               <div>
                 <p className="font-semibold text-sm">{d.title}</p>
-                <p className="text-xs text-slate-500 mt-0.5">{d.author_name} · {d.subject} · {d.topic}</p>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {d.author_name} · {d.subject} · {d.topic} · {d.answers_count || 0} {d.answers_count === 1 ? 'answer' : 'answers'}
+                </p>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
-                {d.status}
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {d.has_accepted_answer && (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                    Solved
+                  </span>
+                )}
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
+                  {d.status}
+                </span>
+              </div>
             </button>
           ))
         )}

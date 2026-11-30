@@ -10,6 +10,10 @@ import {
   Play,
   Square,
   Award,
+  Flame,
+  Star,
+  Trophy,
+  ThumbsUp,
 } from 'lucide-react';
 import { apiFetch, Gamification, User, UserProfile } from '../api';
 
@@ -276,6 +280,13 @@ export const ProfileAndSettingsPage: React.FC<{
   const [privacy, setPrivacy] = useState(() => JSON.parse(profile?.privacy_json || '{"showInSearch":true,"allowRequests":true,"showOnline":true,"publicProfile":true}'));
   const [activeFrame, setActiveFrame] = useState(profile?.active_frame || 'default');
   const [savedMsg, setSavedMsg] = useState('');
+  const [stats, setStats] = useState<any>(null);
+
+  useEffect(() => {
+    if (mode === 'profile') {
+      apiFetch<any>('/api/gamification/profile-stats').then(setStats).catch(() => {});
+    }
+  }, [mode]);
 
   const cosmetics: string[] = JSON.parse(gamification?.unlocked_cosmetics_json || '["default","indigo"]');
 
@@ -301,9 +312,133 @@ export const ProfileAndSettingsPage: React.FC<{
   };
 
   return (
-    <div className="max-w-2xl space-y-6">
-      <h1 className="text-2xl font-bold">{mode === 'profile' ? 'My Profile' : 'Privacy & Settings'}</h1>
+    <div className="max-w-3xl space-y-6">
+      <h1 className="text-2xl font-bold">{mode === 'profile' ? 'My Profile & Contribution Dashboard' : 'Privacy & Settings'}</h1>
       {savedMsg && <p className="p-3 rounded-xl bg-emerald-50 text-emerald-700 text-sm">{savedMsg}</p>}
+
+      {mode === 'profile' && stats && (
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
+                  Level {stats.level} · {stats.title}
+                </span>
+                <p className="text-2xl font-extrabold mt-2">{stats.totalXp} XP</p>
+                <p className="text-xs text-slate-500">{stats.reputation} Reputation</p>
+              </div>
+              <div className="text-right">
+                <p className="text-sm font-bold flex items-center justify-end gap-1.5 text-amber-600">
+                  <Flame className="w-4 h-4" /> {stats.currentStreak}d Current Streak
+                </p>
+                <p className="text-xs text-slate-500">Longest: {stats.longestStreak} days</p>
+              </div>
+            </div>
+            <div>
+              <div className="flex justify-between text-xs text-slate-500 mb-1">
+                <span>Level Progress</span>
+                <span>
+                  {stats.nextLevelXp > stats.currentMinXp
+                    ? `${stats.totalXp} / ${stats.nextLevelXp} XP`
+                    : 'Max Level Reached'}
+                </span>
+              </div>
+              <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-indigo-600 transition-all"
+                  style={{
+                    width: `${
+                      stats.nextLevelXp > stats.currentMinXp
+                        ? Math.min(100, Math.round(((stats.totalXp - stats.currentMinXp) / (stats.nextLevelXp - stats.currentMinXp)) * 100))
+                        : 100
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-2">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                <p className="text-[11px] text-slate-500">Questions Asked</p>
+                <p className="text-lg font-bold">{stats.questionsAsked}</p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                <p className="text-[11px] text-slate-500">Answers Given</p>
+                <p className="text-lg font-bold">{stats.answersSubmitted}</p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                <p className="text-[11px] text-slate-500 flex items-center gap-1"><Trophy className="w-3 h-3 text-emerald-500" /> Accepted</p>
+                <p className="text-lg font-bold text-emerald-600">{stats.acceptedAnswers}</p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                <p className="text-[11px] text-slate-500 flex items-center gap-1"><Star className="w-3 h-3 text-amber-500" /> Avg Rating</p>
+                <p className="text-lg font-bold">{stats.avgRatingReceived > 0 ? stats.avgRatingReceived.toFixed(1) : '—'}</p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                <p className="text-[11px] text-slate-500 flex items-center gap-1"><ThumbsUp className="w-3 h-3 text-indigo-500" /> Helpful Votes</p>
+                <p className="text-lg font-bold">{stats.totalHelpfulVotes}</p>
+              </div>
+            </div>
+          </div>
+
+          {/* 30-Day Contribution Streak Calendar */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+            <h3 className="font-bold text-sm flex items-center gap-2"><Flame className="w-4 h-4 text-amber-500" /> 30-Day Contribution Activity</h3>
+            <div className="grid grid-cols-10 sm:grid-cols-15 gap-1.5">
+              {Array.from({ length: 30 }).map((_, idx) => {
+                const d = new Date(Date.now() - (29 - idx) * 86400000).toISOString().slice(0, 10);
+                const hit = (stats.streakCalendar || []).find((s: any) => s.activity_date === d);
+                const cnt = hit?.answers_count || 0;
+                return (
+                  <div
+                    key={d}
+                    title={`${d}: ${cnt} answer${cnt === 1 ? '' : 's'}`}
+                    className={`h-5 rounded-md border ${
+                      cnt >= 3
+                        ? 'bg-emerald-600 border-emerald-700'
+                        : cnt > 0
+                          ? 'bg-emerald-400 border-emerald-500'
+                          : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2.5">
+              <h3 className="font-bold text-sm">Most Helpful Subjects</h3>
+              {stats.mostHelpfulSubjects?.length ? (
+                stats.mostHelpfulSubjects.map((s: any) => (
+                  <div key={s.subject} className="flex justify-between text-xs py-1 border-b border-slate-100 dark:border-slate-800 last:border-none">
+                    <span className="font-medium">{s.subject}</span>
+                    <span className="text-indigo-600 font-semibold">{s.xp} XP · {s.level}</span>
+                  </div>
+                ))
+              ) : (
+                <p className="text-xs text-slate-400">Answer doubts to build subject expertise.</p>
+              )}
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-2.5">
+              <h3 className="font-bold text-sm">Recent XP Activity</h3>
+              {stats.recentXpActivity?.length ? (
+                stats.recentXpActivity.slice(0, 5).map((x: any) => (
+                  <div key={x.id} className="flex justify-between text-xs py-1 border-b border-slate-100 dark:border-slate-800 last:border-none gap-2">
+                    <span className="truncate text-slate-600 dark:text-slate-300">{x.description}</span>
+                    <span className={`font-bold shrink-0 ${x.amount >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      {x.amount >= 0 ? `+${x.amount}` : x.amount} XP
+                    </span>
+                  </div>
+                ))
+              ) : (
+                <p className="text-xs text-slate-400">No XP transactions yet.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       <form onSubmit={save} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
         {mode === 'profile' ? (
           <>

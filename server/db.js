@@ -246,8 +246,70 @@ const SCHEMA_STATEMENTS = (pgMode) => {
       content TEXT NOT NULL,
       is_accepted ${BOOL_INT} DEFAULT 0,
       rating DOUBLE PRECISION,
+      avg_rating DOUBLE PRECISION DEFAULT 0,
+      rating_count INTEGER NOT NULL DEFAULT 0,
+      helpful_count INTEGER NOT NULL DEFAULT 0,
+      helpful_reward_given ${BOOL_INT} NOT NULL DEFAULT 0,
       feedback TEXT DEFAULT '',
+      created_at ${INT_TS} NOT NULL,
+      updated_at ${INT_TS}
+    )`,
+    `CREATE TABLE IF NOT EXISTS answer_ratings (
+      id TEXT PRIMARY KEY,
+      answer_id TEXT NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
+      doubt_id TEXT NOT NULL REFERENCES doubts(id) ON DELETE CASCADE,
+      rater_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+      feedback TEXT DEFAULT '',
+      xp_awarded INTEGER NOT NULL DEFAULT 0,
+      created_at ${INT_TS} NOT NULL,
+      updated_at ${INT_TS} NOT NULL,
+      UNIQUE(answer_id, rater_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS answer_votes (
+      id TEXT PRIMARY KEY,
+      answer_id TEXT NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at ${INT_TS} NOT NULL,
+      UNIQUE(answer_id, user_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS answer_comments (
+      id TEXT PRIMARY KEY,
+      answer_id TEXT NOT NULL REFERENCES answers(id) ON DELETE CASCADE,
+      doubt_id TEXT NOT NULL REFERENCES doubts(id) ON DELETE CASCADE,
+      author_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      content TEXT NOT NULL,
       created_at ${INT_TS} NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS xp_transactions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      amount INTEGER NOT NULL,
+      reason TEXT NOT NULL,
+      description TEXT NOT NULL,
+      doubt_id TEXT REFERENCES doubts(id) ON DELETE SET NULL,
+      answer_id TEXT REFERENCES answers(id) ON DELETE SET NULL,
+      meta_json TEXT DEFAULT '{}',
+      created_at ${INT_TS} NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS content_reports (
+      id TEXT PRIMARY KEY,
+      reporter_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      category TEXT NOT NULL,
+      details TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at ${INT_TS} NOT NULL,
+      UNIQUE(reporter_id, target_type, target_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS contribution_streaks (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      activity_date TEXT NOT NULL,
+      answers_count INTEGER NOT NULL DEFAULT 0,
+      created_at ${INT_TS} NOT NULL,
+      UNIQUE(user_id, activity_date)
     )`,
     `CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY,
@@ -377,6 +439,13 @@ const SCHEMA_STATEMENTS = (pgMode) => {
     'CREATE INDEX IF NOT EXISTS idx_messages_doubt ON messages(doubt_id, created_at)',
     'CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at DESC)',
     'CREATE INDEX IF NOT EXISTS idx_game_scores_user ON game_scores(user_id, game_slug, created_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_answers_doubt ON answers(doubt_id, is_accepted DESC, created_at ASC)',
+    'CREATE INDEX IF NOT EXISTS idx_answer_ratings_ans ON answer_ratings(answer_id)',
+    'CREATE INDEX IF NOT EXISTS idx_answer_votes_ans ON answer_votes(answer_id)',
+    'CREATE INDEX IF NOT EXISTS idx_answer_comments_ans ON answer_comments(answer_id, created_at ASC)',
+    'CREATE INDEX IF NOT EXISTS idx_xp_tx_user ON xp_transactions(user_id, created_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_reports_status ON content_reports(status, created_at DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_streaks_user_date ON contribution_streaks(user_id, activity_date DESC)',
   ];
 };
 
@@ -440,6 +509,12 @@ const db = {
       ['user_profiles', 'preferred_language', "TEXT DEFAULT ''"],
       ['user_profiles', 'interests_json', "TEXT DEFAULT '[]'"],
       ['auth_tokens', 'attempts', 'INTEGER NOT NULL DEFAULT 0'],
+      ['answers', 'avg_rating', 'DOUBLE PRECISION DEFAULT 0'],
+      ['answers', 'rating_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['answers', 'helpful_count', 'INTEGER NOT NULL DEFAULT 0'],
+      ['answers', 'helpful_reward_given', `${isPg ? 'INTEGER' : 'INTEGER'} NOT NULL DEFAULT 0`],
+      ['answers', 'updated_at', isPg ? 'BIGINT' : 'INTEGER'],
+      ['user_gamification', 'longest_streak', 'INTEGER NOT NULL DEFAULT 0'],
     ];
 
     if (isPg) {

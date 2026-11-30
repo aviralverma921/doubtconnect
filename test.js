@@ -793,6 +793,191 @@ async function run() {
       setMailTestHandler(null);
       if (prevResendKey === undefined) delete process.env.RESEND_API_KEY;
       else process.env.RESEND_API_KEY = prevResendKey;
+
+      // 14. Community-Based Doubt Solving, Star Ratings, Helpful Votes, Accepted Answers, XP, Levels, Streaks, Comments & Reports
+      const { computeLevel } = require('./server/gamification');
+      ok(
+        computeLevel(0).level === 1 &&
+          computeLevel(100).title === 'Helpful Member' &&
+          computeLevel(300).title === 'Problem Solver' &&
+          computeLevel(700).title === 'Knowledge Sharer' &&
+          computeLevel(1500).title === 'Expert Contributor' &&
+          computeLevel(3000).title === 'DoubtConnect Legend',
+        '6-level progression thresholds match specification'
+      );
+
+      // Riya asks a new open community doubt
+      const commDoubt = await req(
+        'POST',
+        '/api/doubts',
+        {
+          subject: 'Operating Systems',
+          topic: 'Deadlocks',
+          title: 'How do Coffman conditions cause deadlock?',
+          body: 'I understand mutual exclusion and hold-and-wait, but how does circular wait differ from no preemption?',
+          difficulty: 'Intermediate',
+        },
+        stuCookie
+      );
+      ok(commDoubt.status === 201, 'community doubt posted');
+      const cdId = commDoubt.data.doubt.id;
+
+      // Self-answer blocked (403)
+      const selfAns = await req(
+        'POST',
+        `/api/doubts/${cdId}/answers`,
+        { content: 'Trying to answer my own question for XP farming.' },
+        stuCookie
+      );
+      ok(selfAns.status === 403, 'cannot answer own question');
+
+      // Multiple users answer the same question (+5 XP each)
+      const helperGamBefore = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [helperId]);
+      const ans1Res = await req(
+        'POST',
+        `/api/doubts/${cdId}/answers`,
+        { content: 'No preemption means resources cannot be forcibly taken away, whereas circular wait forms a cycle of waiting processes.', localDate: new Date().toISOString().slice(0, 10) },
+        helperCookie
+      );
+      ok(ans1Res.status === 201 && ans1Res.data.answers.length === 1, 'helper posts community answer');
+      const ans1Id = ans1Res.data.answer.id;
+
+      // Duplicate answer by same user blocked (409)
+      const dupAns = await req(
+        'POST',
+        `/api/doubts/${cdId}/answers`,
+        { content: 'Duplicate answer attempt for XP farming.' },
+        helperCookie
+      );
+      ok(dupAns.status === 409, 'duplicate answer by same user blocked');
+
+      const helperGamAfterAns = await db.get('SELECT xp, streak_days FROM user_gamification WHERE user_id = ?', [helperId]);
+      const ansSubmitTx = await db.get(
+        "SELECT amount FROM xp_transactions WHERE user_id = ? AND answer_id = ? AND reason = 'answer_submitted'",
+        [helperId, ans1Id]
+      );
+      ok(
+        ansSubmitTx?.amount === 5 && helperGamAfterAns.xp >= helperGamBefore.xp + 5 && helperGamAfterAns.streak_days >= 1,
+        '+5 XP and daily contribution streak awarded on answer submission'
+      );
+
+      // Second contributor (schoolCookie) answers the same question
+      const ans2Res = await req(
+        'POST',
+        `/api/doubts/${cdId}/answers`,
+        { content: 'Think of circular wait as P1 waiting on P2 and P2 waiting on P1, while no preemption stops OS from reclaiming.' },
+        schoolCookie
+      );
+      ok(ans2Res.status === 201 && ans2Res.data.answers.length === 2, 'multiple users can answer the same question');
+      const ans2Id = ans2Res.data.answer.id;
+
+      // Star Rating: non-owner and self-rating blocked (403)
+      const nonOwnerRate = await req('POST', `/api/doubts/answers/${ans1Id}/rate`, { rating: 5 }, schoolCookie);
+      const selfRate = await req('POST', `/api/doubts/answers/${ans1Id}/rate`, { rating: 5 }, helperCookie);
+      ok(nonOwnerRate.status === 403 && selfRate.status === 403, 'non-owner and self-rating rejected');
+
+      // Question owner rates ans1 5 stars (+15 XP), updates to 2 stars (-13 XP delta), then deletes (-2 XP)
+      const rate5 = await req('POST', `/api/doubts/answers/${ans1Id}/rate`, { rating: 5 }, stuCookie);
+      const gamAfter5 = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [helperId]);
+      ok(
+        rate5.status === 201 && rate5.data.avg_rating === 5 && gamAfter5.xp === helperGamAfterAns.xp + 15,
+        '5-star rating awards +15 XP'
+      );
+
+      const ansRate2 = await req('POST', `/api/doubts/answers/${ans1Id}/rate`, { rating: 2 }, stuCookie);
+      const gamAfter2 = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [helperId]);
+      ok(
+        ansRate2.status === 200 && ansRate2.data.avg_rating === 2 && gamAfter2.xp === gamAfter5.xp - 13,
+        'updating rating from 5 to 2 stars adjusts XP delta (-13 XP)'
+      );
+
+      const rateDel = await req('DELETE', `/api/doubts/answers/${ans1Id}/rate`, null, stuCookie);
+      const gamAfterDel = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [helperId]);
+      ok(rateDel.status === 200 && gamAfterDel.xp === helperGamAfterAns.xp, 'removing rating reverses remaining XP');
+
+      // Helpful voting: self-vote blocked (403), 10th valid vote awards +10 XP once
+      const selfVote = await req('POST', `/api/doubts/answers/${ans1Id}/vote`, {}, helperCookie);
+      ok(selfVote.status === 403, 'self-voting rejected');
+
+      // Pre-seed 9 valid helpful votes from distinct users or simulate 9 + 1 real vote via DB + API
+      for (let v = 0; v < 9; v++) {
+        const voterRes = await req('POST', '/api/auth/register', {
+          fullName: `Voter ${v}`,
+          email: `voter_${v}@lpu.in`,
+          password: 'Password123!',
+          confirmPassword: 'Password123!',
+          college: 'LPU',
+          course: 'B.Tech CSE',
+          academicYear: '2nd Year',
+          termsAccepted: true,
+        });
+        await req('POST', `/api/doubts/answers/${ans1Id}/vote`, {}, voterRes.cookie);
+      }
+      const before10th = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [helperId]);
+      const vote10 = await req('POST', `/api/doubts/answers/${ans1Id}/vote`, {}, stuCookie);
+      const after10th = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [helperId]);
+      ok(
+        vote10.status === 200 && vote10.data.helpful_count === 10 && after10th.xp === before10th.xp + 10,
+        'reaching 10 helpful votes awards +10 XP'
+      );
+
+      // Toggle 10th vote off and back on: no repeated +10 XP reward
+      await req('POST', `/api/doubts/answers/${ans1Id}/vote`, {}, stuCookie);
+      await req('POST', `/api/doubts/answers/${ans1Id}/vote`, {}, stuCookie);
+      const afterRepeat10th = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [helperId]);
+      ok(afterRepeat10th.xp === after10th.xp, '10-helpful-votes XP reward is never duplicated');
+
+      // Accepted answer: non-owner rejected (403), accept awards +25 XP, switching reverses -25 XP & awards +25 XP to new author
+      const nonOwnerAcc = await req('POST', `/api/doubts/answers/${ans1Id}/accept`, {}, schoolCookie);
+      ok(nonOwnerAcc.status === 403, 'non-owner cannot accept answer');
+
+      const acc1 = await req('POST', `/api/doubts/answers/${ans1Id}/accept`, {}, stuCookie);
+      const gamAcc1 = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [helperId]);
+      ok(acc1.status === 200 && acc1.data.accepted === true && gamAcc1.xp === afterRepeat10th.xp + 25, 'accepting answer awards +25 XP');
+
+      const schoolGamBeforeSwitch = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [schoolRes.data.user.id]);
+      const accSwitch = await req('POST', `/api/doubts/answers/${ans2Id}/accept`, {}, stuCookie);
+      const gamAfterSwitch1 = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [helperId]);
+      const schoolGamAfterSwitch = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [schoolRes.data.user.id]);
+      const unaccTx = await db.get(
+        "SELECT amount FROM xp_transactions WHERE user_id = ? AND answer_id = ? AND reason = 'answer_unaccepted'",
+        [helperId, ans1Id]
+      );
+      const newAccTx = await db.get(
+        "SELECT amount FROM xp_transactions WHERE user_id = ? AND answer_id = ? AND reason = 'answer_accepted'",
+        [schoolRes.data.user.id, ans2Id]
+      );
+      ok(
+        accSwitch.status === 200 &&
+          accSwitch.data.accepted === true &&
+          unaccTx?.amount === -25 &&
+          newAccTx?.amount === 25 &&
+          gamAfterSwitch1.xp === gamAcc1.xp - 25 &&
+          schoolGamAfterSwitch.xp >= schoolGamBeforeSwitch.xp + 25,
+        'changing accepted answer reverses -25 XP from previous author and awards +25 XP to new author'
+      );
+
+      // Comments & reporting
+      const cmtRes = await req('POST', `/api/doubts/answers/${ans1Id}/comments`, { content: 'Thanks, very clear distinction!' }, stuCookie);
+      ok(cmtRes.status === 201 && cmtRes.data.answers.find((a) => a.id === ans1Id).comments.length === 1, 'comment added to answer');
+
+      const repRes = await req('POST', '/api/doubts/report', { targetType: 'answer', targetId: ans1Id, category: 'Other', details: 'Test moderation report' }, schoolCookie);
+      const ansStillThere = await req('GET', `/api/doubts/${cdId}`, null, stuCookie);
+      ok(repRes.status === 201 && ansStillThere.data.answers.length === 2, 'reporting stores report without auto-deleting content');
+
+      // XP history, profile stats, and weekly/monthly/all-time leaderboards
+      const xpHist = await req('GET', '/api/gamification/xp-history', null, helperCookie);
+      const profStats = await req('GET', '/api/gamification/profile-stats', null, helperCookie);
+      const wkLb = await req('GET', '/api/gamification/leaderboards?type=weekly', null, stuCookie);
+      ok(
+        xpHist.status === 200 &&
+          xpHist.data.transactions.length > 0 &&
+          profStats.status === 200 &&
+          profStats.data.answersSubmitted >= 1 &&
+          wkLb.status === 200 &&
+          wkLb.data.entries.some((e) => e.id === helperId && e.rank_score > 0),
+        'XP history, profile contribution stats, and weekly leaderboard calculate from real DB records'
+      );
     } catch (e) {
       console.error('TEST ERROR:', e);
       fail++;

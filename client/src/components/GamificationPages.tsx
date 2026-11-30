@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Award, Crown, Lock, Trophy, Building2, Star } from 'lucide-react';
+import { Award, Crown, Lock, Trophy, Building2, Star, History, Flame } from 'lucide-react';
 import { apiFetch } from '../api';
 
 const RARITY_STYLES: Record<string, string> = {
@@ -12,19 +12,21 @@ const RARITY_STYLES: Record<string, string> = {
 };
 
 export const AchievementsAndLeaderboardsPage: React.FC = () => {
-  const [tab, setTab] = useState<'badges' | 'leaderboards' | 'weekly' | 'championship'>('badges');
+  const [tab, setTab] = useState<'badges' | 'leaderboards' | 'xp-history' | 'weekly' | 'championship'>('leaderboards');
   const [badges, setBadges] = useState<any[]>([]);
   const [catFilter, setCatFilter] = useState('All');
-  const [lbType, setLbType] = useState('global');
+  const [lbType, setLbType] = useState('weekly');
   const [lbCollege, setLbCollege] = useState('');
   const [entries, setEntries] = useState<any[]>([]);
   const [awards, setAwards] = useState<any[]>([]);
   const [colleges, setColleges] = useState<any[]>([]);
+  const [xpData, setXpData] = useState<any>(null);
 
   useEffect(() => {
     apiFetch<{ badges: any[] }>('/api/gamification/badges').then((r) => setBadges(r.badges)).catch(() => {});
     apiFetch<{ awards: any[] }>('/api/gamification/student-of-week').then((r) => setAwards(r.awards)).catch(() => {});
     apiFetch<{ colleges: any[] }>('/api/gamification/championship').then((r) => setColleges(r.colleges)).catch(() => {});
+    apiFetch<any>('/api/gamification/xp-history?limit=50').then(setXpData).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -44,8 +46,9 @@ export const AchievementsAndLeaderboardsPage: React.FC = () => {
         </div>
         <div className="flex flex-wrap gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
           {[
-            ['badges', 'Badges'],
             ['leaderboards', 'Leaderboards'],
+            ['xp-history', 'XP History'],
+            ['badges', 'Badges'],
             ['weekly', 'Student of Week'],
             ['championship', 'Colleges'],
           ].map(([id, label]) => (
@@ -114,10 +117,10 @@ export const AchievementsAndLeaderboardsPage: React.FC = () => {
         <div className="space-y-4">
           <div className="flex flex-wrap gap-2">
             {[
-              ['global', 'Global'],
-              ['college', 'College'],
               ['weekly', 'Weekly'],
               ['monthly', 'Monthly'],
+              ['global', 'All-Time'],
+              ['college', 'College'],
               ['coding', 'Coding'],
               ['solver', 'Problem Solver'],
               ['academic', 'Academic'],
@@ -146,19 +149,110 @@ export const AchievementsAndLeaderboardsPage: React.FC = () => {
               <p className="p-8 text-center text-sm text-slate-500">No entries yet.</p>
             ) : (
               entries.map((e, idx) => (
-                <div key={e.id} className="p-4 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <span className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm ${
+                <div
+                  key={e.id}
+                  className={`p-4 flex items-center justify-between gap-3 ${
+                    idx === 0
+                      ? 'bg-amber-50/60 dark:bg-amber-950/20'
+                      : idx === 1
+                        ? 'bg-slate-50/80 dark:bg-slate-800/30'
+                        : idx === 2
+                          ? 'bg-orange-50/50 dark:bg-orange-950/15'
+                          : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-sm shrink-0 ${
                       idx === 0 ? 'bg-amber-100 text-amber-700' : idx === 1 ? 'bg-slate-200 text-slate-700' : idx === 2 ? 'bg-orange-100 text-orange-700' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
                     }`}>
                       {idx < 3 ? <Crown className="w-4 h-4" /> : idx + 1}
                     </span>
-                    <div>
-                      <p className="font-semibold text-sm">{e.full_name}</p>
-                      <p className="text-xs text-slate-500">Lvl {e.level} · {e.title} {e.college_name ? `· ${e.college_name}` : ''}</p>
+                    {e.avatar_url ? (
+                      <img src={e.avatar_url} alt={e.full_name} className="w-9 h-9 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0" />
+                    ) : (
+                      <div className="w-9 h-9 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-bold text-xs shrink-0">
+                        {String(e.full_name || 'S')[0].toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="font-semibold text-sm truncate">
+                        {e.full_name} {e.username ? <span className="text-xs font-normal text-slate-400">@{e.username}</span> : null}
+                      </p>
+                      <p className="text-xs text-slate-500 truncate">
+                        Lvl {e.level} · {e.title} {e.college_name ? `· ${e.college_name}` : ''}
+                      </p>
                     </div>
                   </div>
-                  <span className="font-bold text-indigo-600 text-sm">{e.rank_score} pts</span>
+                  <div className="text-right shrink-0">
+                    <span className="font-bold text-indigo-600 text-sm">{e.rank_score} XP</span>
+                    {e.accepted_answers > 0 && (
+                      <p className="text-[11px] text-emerald-600">{e.accepted_answers} accepted</p>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'xp-history' && (
+        <div className="space-y-4">
+          {xpData && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs uppercase tracking-wider font-semibold text-indigo-600">Level {xpData.level}</span>
+                  <h2 className="text-lg font-bold">{xpData.title}</h2>
+                </div>
+                <span className="text-xl font-extrabold text-indigo-600">{xpData.xp} XP</span>
+              </div>
+              <div>
+                <div className="flex justify-between text-xs text-slate-500 mb-1">
+                  <span>Progress to next level</span>
+                  <span>
+                    {xpData.nextLevelXp > xpData.currentMinXp
+                      ? `${xpData.xp} / ${xpData.nextLevelXp} XP`
+                      : 'Max Level Reached'}
+                  </span>
+                </div>
+                <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-indigo-600 transition-all"
+                    style={{
+                      width: `${
+                        xpData.nextLevelXp > xpData.currentMinXp
+                          ? Math.min(100, Math.round(((xpData.xp - xpData.currentMinXp) / (xpData.nextLevelXp - xpData.currentMinXp)) * 100))
+                          : 100
+                      }%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
+            {!xpData || xpData.transactions.length === 0 ? (
+              <p className="p-8 text-center text-sm text-slate-500">No XP activity yet. Answer a doubt to earn your first +5 XP!</p>
+            ) : (
+              xpData.transactions.map((tx: any) => (
+                <div key={tx.id} className="p-4 flex items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 shrink-0">
+                      <History className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="font-semibold text-sm">{tx.description}</p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {tx.doubt_title ? `${tx.doubt_title} · ` : ''}
+                        {new Date(tx.created_at).toLocaleString()}
+                      </p>
+                    </div>
+                  </div>
+                  <span className={`font-bold text-sm shrink-0 ${tx.amount >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                    {tx.amount >= 0 ? `+${tx.amount}` : tx.amount} XP
+                  </span>
                 </div>
               ))
             )}

@@ -3,14 +3,12 @@ const { uid } = require('./security');
 const { emitToUser } = require('./ws');
 
 const LEVELS = [
-  { level: 1, minXp: 0, title: 'Curious Learner' },
-  { level: 2, minXp: 150, title: 'Active Explorer' },
-  { level: 3, minXp: 400, title: 'Knowledge Seeker' },
-  { level: 4, minXp: 800, title: 'Skilled Thinker' },
-  { level: 5, minXp: 1400, title: 'Problem Solver' },
-  { level: 6, minXp: 2300, title: 'Mastermind' },
-  { level: 7, minXp: 3600, title: 'Academic Legend' },
-  { level: 8, minXp: 5500, title: 'Grandmaster' },
+  { level: 1, minXp: 0, title: 'Beginner' },
+  { level: 2, minXp: 100, title: 'Helpful Member' },
+  { level: 3, minXp: 300, title: 'Problem Solver' },
+  { level: 4, minXp: 700, title: 'Knowledge Sharer' },
+  { level: 5, minXp: 1500, title: 'Expert Contributor' },
+  { level: 6, minXp: 3000, title: 'DoubtConnect Legend' },
 ];
 
 const BADGE_SEED = [
@@ -45,9 +43,9 @@ const BADGE_SEED = [
   ['night-owl', 'Night Owl', 'Consistency', 'Uncommon', 'Solve a doubt around midnight (11 PM - 2 AM).', 'Moon', 75, 1, 'night_owl', 1],
   ['never-give-up', 'Never Give Up', 'Consistency', 'Rare', 'Complete 25 Brain Gym sessions.', 'Repeat', 160, 0, 'games_completed', 25],
 
-  ['legendary-mind', 'Legendary Mind', 'Rare', 'Legendary', 'Reach Level 7 (Academic Legend).', 'Brain', 700, 0, 'level', 7],
+  ['legendary-mind', 'Legendary Mind', 'Rare', 'Legendary', 'Reach Level 5 (Expert Contributor).', 'Brain', 700, 0, 'level', 5],
   ['diamond-contributor', 'Diamond Contributor', 'Rare', 'Epic', 'Reach 500 Reputation.', 'Gem', 450, 0, 'reputation', 500],
-  ['global-problem-solver', 'Global Problem Solver', 'Rare', 'Mythic', 'Reach Grandmaster Level 8.', 'Globe', 1500, 0, 'level', 8],
+  ['global-problem-solver', 'Global Problem Solver', 'Rare', 'Mythic', 'Reach Level 6 (DoubtConnect Legend).', 'Globe', 1500, 0, 'level', 6],
   ['innovation-master', 'Innovation Master', 'Rare', 'Epic', 'Use all 6 AI Study Buddy modes.', 'Sparkle', 200, 1, 'ai_modes', 6],
   ['community-guardian', 'Community Guardian', 'Rare', 'Legendary', 'Help 10 different students in a single day.', 'Shield', 500, 1, 'daily_helped', 10],
   ['ultimate-learning-machine', 'Ultimate Learning Machine', 'Rare', 'Mythic', 'Win 5 consecutive Quiz Arena sessions.', 'Cpu', 800, 1, 'quiz_streak', 5],
@@ -87,46 +85,171 @@ async function createNotification(userId, type, title, body, meta = {}) {
   emitToUser(userId, 'notification', { id, type, title, body, meta, created_at: now });
 }
 
-async function updateStreak(userId) {
-  const g = await db.get('SELECT streak_days, last_active_date FROM user_gamification WHERE user_id = ?', [userId]);
+function resolveSafeLocalDate(localDate) {
+  const utcToday = new Date().toISOString().slice(0, 10);
+  if (!localDate || !/^\d{4}-\d{2}-\d{2}$/.test(String(localDate))) return utcToday;
+  const parsed = Date.parse(`${localDate}T00:00:00Z`);
+  const utcMs = Date.parse(`${utcToday}T00:00:00Z`);
+  if (!Number.isFinite(parsed) || Math.abs(parsed - utcMs) > 86400000 * 1.5) return utcToday;
+  return String(localDate);
+}
+
+function prevDayStr(dateStr) {
+  const ms = Date.parse(`${dateStr}T00:00:00Z`) - 86400000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+async function updateStreak(userId, localDate = null, executor = db) {
+  const g = await executor.get('SELECT streak_days, longest_streak, last_active_date FROM user_gamification WHERE user_id = ?', [
+    userId,
+  ]);
   if (!g) return;
-  const today = new Date().toISOString().slice(0, 10);
-  if (g.last_active_date === today) return;
-  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-  const nextStreak = g.last_active_date === yesterday ? g.streak_days + 1 : 1;
-  await db.run('UPDATE user_gamification SET streak_days = ?, last_active_date = ? WHERE user_id = ?', [
+  const today = resolveSafeLocalDate(localDate);
+  if (g.last_active_date === today && (g.streak_days || 0) >= 1) return;
+  const yesterday = prevDayStr(today);
+  const nextStreak =
+    g.last_active_date === today
+      ? Math.max(1, g.streak_days || 0)
+      : g.last_active_date === yesterday
+        ? (g.streak_days || 0) + 1
+        : 1;
+  const longest = Math.max(g.longest_streak || 0, nextStreak);
+  await executor.run('UPDATE user_gamification SET streak_days = ?, longest_streak = ?, last_active_date = ? WHERE user_id = ?', [
     nextStreak,
+    longest,
     today,
     userId,
   ]);
 }
 
-async function awardXpAndReputation(userId, { xp = 0, reputation = 0, subject = null }) {
-  await updateStreak(userId);
-  const g = await db.get('SELECT * FROM user_gamification WHERE user_id = ?', [userId]);
+async function recordAnswerStreak(userId, localDate = null, executor = db) {
+  const today = resolveSafeLocalDate(localDate);
+  const existing = await executor.get(
+    'SELECT id, answers_count FROM contribution_streaks WHERE user_id = ? AND activity_date = ?',
+    [userId, today]
+  );
+  const now = Date.now();
+  if (existing) {
+    await executor.run('UPDATE contribution_streaks SET answers_count = answers_count + 1 WHERE id = ?', [existing.id]);
+    return null;
+  }
+
+  await executor.run(
+    'INSERT INTO contribution_streaks (id, user_id, activity_date, answers_count, created_at) VALUES (?, ?, ?, 1, ?)',
+    [uid('strk'), userId, today, now]
+  );
+
+  const g = await executor.get('SELECT streak_days, longest_streak, last_active_date FROM user_gamification WHERE user_id = ?', [
+    userId,
+  ]);
   if (!g) return null;
-  const newXp = Math.max(0, g.xp + xp);
-  const newRep = Math.max(0, g.reputation + reputation);
+  const yesterday = prevDayStr(today);
+  const nextStreak =
+    g.last_active_date === today && (g.streak_days || 0) >= 1
+      ? g.streak_days
+      : g.last_active_date === yesterday
+        ? (g.streak_days || 0) + 1
+        : 1;
+  const longest = Math.max(g.longest_streak || 0, nextStreak);
+  await executor.run('UPDATE user_gamification SET streak_days = ?, longest_streak = ?, last_active_date = ? WHERE user_id = ?', [
+    nextStreak,
+    longest,
+    today,
+    userId,
+  ]);
+
+  if ([1, 3, 7, 14, 30, 60, 100].includes(nextStreak)) {
+    await createNotification(
+      userId,
+      'streak',
+      `${nextStreak}-Day Contribution Streak!`,
+      nextStreak === 1
+        ? 'Great start! You answered a doubt today and kicked off a contribution streak.'
+        : `Awesome consistency! You have contributed valid answers for ${nextStreak} consecutive days.`,
+      { streak: nextStreak, longest }
+    );
+  }
+  return { streak: nextStreak, longest };
+}
+
+async function awardXpAndReputation(
+  userId,
+  {
+    xp = 0,
+    reputation = 0,
+    subject = null,
+    reason = 'activity',
+    description = '',
+    doubtId = null,
+    answerId = null,
+    meta = {},
+    notifyXp = false,
+  },
+  executor = db
+) {
+  await updateStreak(userId, null, executor);
+  const g = await executor.get('SELECT * FROM user_gamification WHERE user_id = ?', [userId]);
+  if (!g) return null;
+  const oldLevel = g.level || 1;
+  const newXp = Math.max(0, (g.xp || 0) + xp);
+  const newRep = Math.max(0, (g.reputation || 0) + reputation);
   const lvlInfo = computeLevel(newXp);
   const cosmetics = JSON.parse(g.unlocked_cosmetics_json || '["default","indigo"]');
   if (lvlInfo.level >= 2 && !cosmetics.includes('emerald')) cosmetics.push('emerald');
   if (lvlInfo.level >= 4 && !cosmetics.includes('gold-frame')) cosmetics.push('gold-frame');
   if (lvlInfo.level >= 6 && !cosmetics.includes('cosmic-frame')) cosmetics.push('cosmic-frame');
 
-  await db.run(
+  await executor.run(
     'UPDATE user_gamification SET xp = ?, reputation = ?, level = ?, title = ?, unlocked_cosmetics_json = ? WHERE user_id = ?',
     [newXp, newRep, lvlInfo.level, lvlInfo.title, JSON.stringify(cosmetics), userId]
   );
 
+  if (xp !== 0) {
+    await executor.run(
+      `INSERT INTO xp_transactions (id, user_id, amount, reason, description, doubt_id, answer_id, meta_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        uid('xpt'),
+        userId,
+        xp,
+        String(reason || 'activity'),
+        String(description || (xp > 0 ? `Earned ${xp} XP` : `Adjusted ${xp} XP`)),
+        doubtId || null,
+        answerId || null,
+        JSON.stringify(meta || {}),
+        Date.now(),
+      ]
+    );
+    if (notifyXp && xp > 0) {
+      await createNotification(userId, 'xp_earned', `+${xp} XP Earned`, String(description || `You earned +${xp} XP.`), {
+        xp,
+        reason,
+        doubtId,
+        answerId,
+      });
+    }
+  }
+
+  if (lvlInfo.level > oldLevel) {
+    await createNotification(
+      userId,
+      'level_up',
+      `Level Up! Level ${lvlInfo.level}: ${lvlInfo.title}`,
+      `Congratulations! You reached ${newXp} XP and unlocked Level ${lvlInfo.level} (${lvlInfo.title}).`,
+      { level: lvlInfo.level, title: lvlInfo.title, xp: newXp }
+    );
+    emitToUser(userId, 'level_up', { level: lvlInfo.level, title: lvlInfo.title, xp: newXp });
+  }
+
   if (subject && xp > 0) {
-    const ex = await db.get('SELECT * FROM user_expertise WHERE user_id = ? AND subject = ?', [userId, subject]);
+    const ex = await executor.get('SELECT * FROM user_expertise WHERE user_id = ? AND subject = ?', [userId, subject]);
     const nextSubXp = (ex?.xp || 0) + xp;
     const subLvl =
       nextSubXp >= 800 ? 'Expert' : nextSubXp >= 400 ? 'Advanced' : nextSubXp >= 150 ? 'Intermediate' : 'Beginner';
     if (ex) {
-      await db.run('UPDATE user_expertise SET xp = ?, level = ? WHERE id = ?', [nextSubXp, subLvl, ex.id]);
+      await executor.run('UPDATE user_expertise SET xp = ?, level = ? WHERE id = ?', [nextSubXp, subLvl, ex.id]);
     } else {
-      await db.run('INSERT INTO user_expertise (id, user_id, subject, xp, level) VALUES (?, ?, ?, ?, ?)', [
+      await executor.run('INSERT INTO user_expertise (id, user_id, subject, xp, level) VALUES (?, ?, ?, ?, ?)', [
         uid('exp'),
         userId,
         subject,
@@ -136,12 +259,12 @@ async function awardXpAndReputation(userId, { xp = 0, reputation = 0, subject = 
     }
   }
 
-  const prof = await db.get('SELECT college_id FROM user_profiles WHERE user_id = ?', [userId]);
+  const prof = await executor.get('SELECT college_id FROM user_profiles WHERE user_id = ?', [userId]);
   if (prof?.college_id && xp > 0) {
-    await db.run('UPDATE colleges SET total_points = total_points + ? WHERE id = ?', [xp, prof.college_id]);
+    await executor.run('UPDATE colleges SET total_points = total_points + ? WHERE id = ?', [xp, prof.college_id]);
   }
 
-  return checkAndUnlockBadges(userId);
+  return checkAndUnlockBadges(userId, executor);
 }
 
 async function getMetricValue(userId, conditionType, gam) {
@@ -238,39 +361,46 @@ async function getMetricValue(userId, conditionType, gam) {
   }
 }
 
-async function checkAndUnlockBadges(userId) {
-  const gam = await db.get('SELECT * FROM user_gamification WHERE user_id = ?', [userId]);
+async function checkAndUnlockBadges(userId, executor = db) {
+  const gam = await executor.get('SELECT * FROM user_gamification WHERE user_id = ?', [userId]);
   if (!gam) return [];
-  const allBadges = await db.all('SELECT * FROM badges');
-  const ownedRows = await db.all('SELECT badge_id FROM user_badges WHERE user_id = ?', [userId]);
+  const allBadges = await executor.all('SELECT * FROM badges');
+  const ownedRows = await executor.all('SELECT badge_id FROM user_badges WHERE user_id = ?', [userId]);
   const ownedSet = new Set(ownedRows.map((r) => r.badge_id));
   const newlyUnlocked = [];
   const now = Date.now();
 
   for (const b of allBadges) {
     const val = await getMetricValue(userId, b.condition_type, gam);
-    await db.run(
+    await executor.run(
       `INSERT INTO badge_progress (user_id, badge_id, progress, updated_at) VALUES (?, ?, ?, ?)
        ON CONFLICT(user_id, badge_id) DO UPDATE SET progress = excluded.progress, updated_at = excluded.updated_at`,
       [userId, b.id, Math.min(val, b.condition_target), now]
     );
 
     if (!ownedSet.has(b.id) && val >= b.condition_target) {
-      await db.run('INSERT INTO user_badges (id, user_id, badge_id, unlocked_at) VALUES (?, ?, ?, ?)', [
+      await executor.run('INSERT INTO user_badges (id, user_id, badge_id, unlocked_at) VALUES (?, ?, ?, ?)', [
         uid('ub'),
         userId,
         b.id,
         now,
       ]);
-      const latest = await db.get('SELECT xp FROM user_gamification WHERE user_id = ?', [userId]);
+      const latest = await executor.get('SELECT xp, level FROM user_gamification WHERE user_id = ?', [userId]);
       const updatedXp = latest.xp + b.xp_reward;
       const lvlInfo = computeLevel(updatedXp);
-      await db.run('UPDATE user_gamification SET xp = ?, level = ?, title = ? WHERE user_id = ?', [
+      await executor.run('UPDATE user_gamification SET xp = ?, level = ?, title = ? WHERE user_id = ?', [
         updatedXp,
         lvlInfo.level,
         lvlInfo.title,
         userId,
       ]);
+      if (b.xp_reward > 0) {
+        await executor.run(
+          `INSERT INTO xp_transactions (id, user_id, amount, reason, description, meta_json, created_at)
+           VALUES (?, ?, ?, 'badge_unlocked', ?, ?, ?)`,
+          [uid('xpt'), userId, b.xp_reward, `Unlocked badge: ${b.name}`, JSON.stringify({ badgeSlug: b.slug }), now]
+        );
+      }
 
       newlyUnlocked.push({ ...b, unlocked_at: now, new_level: lvlInfo.level, new_title: lvlInfo.title });
       await createNotification(
@@ -293,6 +423,7 @@ module.exports = {
   computeLevel,
   createNotification,
   updateStreak,
+  recordAnswerStreak,
   awardXpAndReputation,
   checkAndUnlockBadges,
 };

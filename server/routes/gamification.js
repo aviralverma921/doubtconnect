@@ -1,7 +1,7 @@
 const express = require('express');
 const { db, asyncHandler } = require('../db');
 const { requireAuth } = require('../security');
-const { LEVELS } = require('../gamification');
+const { LEVELS, computeLevel } = require('../gamification');
 
 const router = express.Router();
 
@@ -49,12 +49,13 @@ router.get(
 
     // Single aggregated query (eliminates N+1 per-user queries)
     const rows = await db.all(
-      `SELECT u.id, u.full_name, u.avatar_url, u.role,
+      `SELECT u.id, u.full_name, u.username, u.avatar_url, u.role,
               up.college_name, up.course, up.department,
               ug.xp, ug.reputation, ug.level, ug.title, ug.doubts_solved, ug.students_helped, ug.games_completed, ug.quizzes_won,
               COALESCE(cs.coding_score, 0) AS coding_score,
               COALESCE(ws.weekly_xp, 0) AS weekly_xp,
-              COALESCE(ms.monthly_xp, 0) AS monthly_xp
+              COALESCE(ms.monthly_xp, 0) AS monthly_xp,
+              COALESCE(acc.accepted_answers, 0) AS accepted_answers
        FROM users u
        JOIN user_profiles up ON up.user_id = u.id
        JOIN user_gamification ug ON ug.user_id = u.id
@@ -62,11 +63,14 @@ router.get(
          SELECT user_id, SUM(score) AS coding_score FROM game_scores WHERE game_slug = 'coding-challenge' GROUP BY user_id
        ) cs ON cs.user_id = u.id
        LEFT JOIN (
-         SELECT user_id, SUM(xp_awarded) AS weekly_xp FROM game_scores WHERE created_at >= ? GROUP BY user_id
+         SELECT user_id, SUM(amount) AS weekly_xp FROM xp_transactions WHERE created_at >= ? AND amount > 0 GROUP BY user_id
        ) ws ON ws.user_id = u.id
        LEFT JOIN (
-         SELECT user_id, SUM(xp_awarded) AS monthly_xp FROM game_scores WHERE created_at >= ? GROUP BY user_id
-       ) ms ON ms.user_id = u.id`,
+         SELECT user_id, SUM(amount) AS monthly_xp FROM xp_transactions WHERE created_at >= ? AND amount > 0 GROUP BY user_id
+       ) ms ON ms.user_id = u.id
+       LEFT JOIN (
+         SELECT author_id, COUNT(*) AS accepted_answers FROM answers WHERE is_accepted = 1 GROUP BY author_id
+       ) acc ON acc.author_id = u.id`,
       [weekAgo, monthAgo]
     );
 
@@ -152,6 +156,105 @@ router.get(
        ORDER BY c.total_points DESC LIMIT 25`
     );
     res.json({ colleges });
+  })
+);
+
+router.get(
+  '/xp-history',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const lim = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+    const gam = await db.get('SELECT xp, level, title FROM user_gamification WHERE user_id = ?', [req.user.id]);
+    const lvl = computeLevel(gam?.xp || 0);
+    const transactions = await db.all(
+      `SELECT x.*, d.title AS doubt_title
+       FROM xp_transactions x
+       LEFT JOIN doubts d ON d.id = x.doubt_id
+       WHERE x.user_id = ?
+       ORDER BY x.created_at DESC
+       LIMIT ? OFFSET ?`,
+      [req.user.id, lim, offset]
+    );
+    const totalRow = await db.get('SELECT COUNT(*) AS c FROM xp_transactions WHERE user_id = ?', [req.user.id]);
+    res.json({
+      xp: gam?.xp || 0,
+      ...lvl,
+      total: Number(totalRow?.c || 0),
+      transactions,
+    });
+  })
+);
+
+async function buildProfileStats(userId) {
+  const gam = await db.get('SELECT * FROM user_gamification WHERE user_id = ?', [userId]);
+  const totalXp = gam?.xp || 0;
+  const lvl = computeLevel(totalXp);
+
+  const [qRow, aRow, accRow, ratRow, votRow, badges, recentXp, subjects, streakRows] = await Promise.all([
+    db.get('SELECT COUNT(*) AS c FROM doubts WHERE author_id = ?', [userId]),
+    db.get('SELECT COUNT(*) AS c FROM answers WHERE author_id = ?', [userId]),
+    db.get('SELECT COUNT(*) AS c FROM answers WHERE author_id = ? AND is_accepted = 1', [userId]),
+    db.get(
+      'SELECT COALESCE(AVG(ar.rating), 0) AS avg_r, COUNT(*) AS cnt FROM answer_ratings ar JOIN answers a ON a.id = ar.answer_id WHERE a.author_id = ?',
+      [userId]
+    ),
+    db.get('SELECT COALESCE(SUM(helpful_count), 0) AS c FROM answers WHERE author_id = ?', [userId]),
+    db.all(
+      `SELECT b.id, b.slug, b.name, b.rarity, b.icon, b.xp_reward, ub.unlocked_at
+       FROM user_badges ub JOIN badges b ON b.id = ub.badge_id
+       WHERE ub.user_id = ? ORDER BY ub.unlocked_at DESC`,
+      [userId]
+    ),
+    db.all(
+      `SELECT x.*, d.title AS doubt_title
+       FROM xp_transactions x LEFT JOIN doubts d ON d.id = x.doubt_id
+       WHERE x.user_id = ? ORDER BY x.created_at DESC LIMIT 10`,
+      [userId]
+    ),
+    db.all(
+      `SELECT subject, xp, level FROM user_expertise WHERE user_id = ? ORDER BY xp DESC LIMIT 6`,
+      [userId]
+    ),
+    db.all(
+      `SELECT activity_date, answers_count FROM contribution_streaks WHERE user_id = ? ORDER BY activity_date DESC LIMIT 90`,
+      [userId]
+    ),
+  ]);
+
+  return {
+    totalXp,
+    reputation: gam?.reputation || 0,
+    ...lvl,
+    levels: LEVELS,
+    questionsAsked: Number(qRow?.c || 0),
+    answersSubmitted: Number(aRow?.c || 0),
+    acceptedAnswers: Number(accRow?.c || 0),
+    avgRatingReceived: Number(Number(ratRow?.avg_r || 0).toFixed(1)),
+    totalRatingsReceived: Number(ratRow?.cnt || 0),
+    totalHelpfulVotes: Number(votRow?.c || 0),
+    currentStreak: gam?.streak_days || 0,
+    longestStreak: Math.max(gam?.longest_streak || 0, gam?.streak_days || 0),
+    streakCalendar: streakRows,
+    badgesEarned: badges,
+    recentXpActivity: recentXp,
+    mostHelpfulSubjects: subjects,
+  };
+}
+
+router.get(
+  '/profile-stats',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    res.json(await buildProfileStats(req.user.id));
+  })
+);
+
+router.get(
+  '/profile-stats/:userId',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    res.json(await buildProfileStats(req.params.userId));
   })
 );
 

@@ -4,10 +4,14 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { db, UPLOAD_DIR, asyncHandler } = require('../db');
 const { uid, requireAuth } = require('../security');
-const { createNotification, awardXpAndReputation } = require('../gamification');
+const { createNotification, awardXpAndReputation, recordAnswerStreak } = require('../gamification');
 const { emitToUser } = require('../ws');
 
 const router = express.Router();
+
+const RATING_XP = { 1: 0, 2: 2, 3: 5, 4: 10, 5: 15 };
+const RATING_LABELS = { 1: 'Not Helpful', 2: 'Needs Improvement', 3: 'Average', 4: 'Very Helpful', 5: 'Excellent' };
+const REPORT_CATEGORIES = new Set(['Spam', 'Incorrect information', 'Abusive content', 'Copied content', 'Other']);
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
@@ -35,7 +39,9 @@ async function sanitizeDoubt(row, viewer) {
   const helper = row.helper_id
     ? await db.get('SELECT id, full_name, avatar_url FROM users WHERE id = ?', [row.helper_id])
     : null;
-  const answer = await db.get('SELECT * FROM answers WHERE doubt_id = ? ORDER BY created_at DESC LIMIT 1', [row.id]);
+  const answer = await db.get('SELECT * FROM answers WHERE doubt_id = ? ORDER BY is_accepted DESC, created_at DESC LIMIT 1', [row.id]);
+  const cntRow = await db.get('SELECT COUNT(*) AS c FROM answers WHERE doubt_id = ?', [row.id]);
+  const accRow = await db.get('SELECT COUNT(*) AS c FROM answers WHERE doubt_id = ? AND is_accepted = 1', [row.id]);
   return {
     ...row,
     author_id: hideAuthor ? null : row.author_id,
@@ -43,7 +49,79 @@ async function sanitizeDoubt(row, viewer) {
     helper_name: helper?.full_name || null,
     declined: JSON.parse(row.declined_json || '[]'),
     answer: answer || null,
+    answers_count: Number(cntRow?.c || 0),
+    has_accepted_answer: Number(accRow?.c || 0) > 0,
   };
+}
+
+async function enrichAnswers(doubtId, viewerId) {
+  const rows = await db.all(
+    `SELECT a.*,
+            u.full_name AS author_name,
+            u.username AS author_username,
+            u.avatar_url AS author_avatar,
+            up.college_name AS author_college,
+            up.course AS author_course,
+            up.active_frame AS author_frame,
+            COALESCE(ug.level, 1) AS author_level,
+            COALESCE(ug.title, 'Beginner') AS author_title,
+            COALESCE(ug.xp, 0) AS author_xp,
+            COALESCE(ug.reputation, 0) AS author_reputation,
+            (SELECT COUNT(*) FROM answers a2 WHERE a2.author_id = a.author_id AND a2.is_accepted = 1) AS author_accepted_count
+     FROM answers a
+     JOIN users u ON u.id = a.author_id
+     LEFT JOIN user_profiles up ON up.user_id = a.author_id
+     LEFT JOIN user_gamification ug ON ug.user_id = a.author_id
+     WHERE a.doubt_id = ?
+     ORDER BY a.is_accepted DESC, a.helpful_count DESC, COALESCE(a.avg_rating, 0) DESC, a.created_at ASC`,
+    [doubtId]
+  );
+
+  if (rows.length === 0) return [];
+
+  const myRatings = await db.all(
+    'SELECT answer_id, rating, feedback FROM answer_ratings WHERE doubt_id = ? AND rater_id = ?',
+    [doubtId, viewerId]
+  );
+  const myRatingMap = new Map(myRatings.map((r) => [r.answer_id, r]));
+
+  const myVotes = await db.all(
+    'SELECT v.answer_id FROM answer_votes v JOIN answers a ON a.id = v.answer_id WHERE a.doubt_id = ? AND v.user_id = ?',
+    [doubtId, viewerId]
+  );
+  const myVoteSet = new Set(myVotes.map((v) => v.answer_id));
+
+  const comments = await db.all(
+    `SELECT c.*, u.full_name AS author_name, u.username AS author_username, u.avatar_url AS author_avatar, COALESCE(ug.level, 1) AS author_level
+     FROM answer_comments c
+     JOIN users u ON u.id = c.author_id
+     LEFT JOIN user_gamification ug ON ug.user_id = c.author_id
+     WHERE c.doubt_id = ?
+     ORDER BY c.created_at ASC`,
+    [doubtId]
+  );
+  const commentsByAnswer = new Map();
+  for (const c of comments) {
+    const list = commentsByAnswer.get(c.answer_id) || [];
+    list.push(c);
+    commentsByAnswer.set(c.answer_id, list);
+  }
+
+  return rows.map((r) => {
+    const mr = myRatingMap.get(r.id);
+    const avg = Number(r.avg_rating || (r.rating ? r.rating : 0));
+    const count = Number(r.rating_count || (r.rating ? 1 : 0));
+    return {
+      ...r,
+      avg_rating: Number(avg.toFixed(1)),
+      rating_count: count,
+      helpful_count: Number(r.helpful_count || 0),
+      my_rating: mr ? mr.rating : null,
+      my_feedback: mr ? mr.feedback : '',
+      my_helpful_vote: myVoteSet.has(r.id),
+      comments: commentsByAnswer.get(r.id) || [],
+    };
+  });
 }
 
 router.get(
@@ -119,7 +197,510 @@ router.get(
   asyncHandler(async (req, res) => {
     const row = await db.get('SELECT * FROM doubts WHERE id = ?', [req.params.id]);
     if (!row) return res.status(404).json({ error: 'Doubt not found' });
-    res.json({ doubt: await sanitizeDoubt(row, req.user) });
+    const [doubt, answers] = await Promise.all([sanitizeDoubt(row, req.user), enrichAnswers(row.id, req.user.id)]);
+    res.json({ doubt, answers });
+  })
+);
+
+// Open Community Answering: any registered user can answer any other user's doubt
+router.post(
+  '/:id/answers',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const doubt = await db.get('SELECT * FROM doubts WHERE id = ?', [req.params.id]);
+    if (!doubt) return res.status(404).json({ error: 'Doubt not found' });
+    if (doubt.author_id === req.user.id) {
+      return res.status(403).json({ error: 'You cannot answer your own question.' });
+    }
+    const content = String(req.body?.content || '').trim();
+    if (content.length < 10 || content.length > 10000) {
+      return res.status(400).json({ error: 'Answer must be between 10 and 10,000 characters.' });
+    }
+    const localDate = req.body?.localDate ? String(req.body.localDate).trim() : null;
+
+    const existing = await db.get('SELECT id FROM answers WHERE doubt_id = ? AND author_id = ?', [doubt.id, req.user.id]);
+    if (existing) {
+      return res.status(409).json({
+        error: 'You have already answered this question. Edit your existing answer or add a comment instead.',
+      });
+    }
+
+    const answerId = uid('ans');
+    const now = Date.now();
+    const out = await db.transaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO answers (id, doubt_id, author_id, content, is_accepted, avg_rating, rating_count, helpful_count, helpful_reward_given, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, ?, ?)`,
+        [answerId, doubt.id, req.user.id, content, now, now]
+      );
+      const unlocked = await awardXpAndReputation(
+        req.user.id,
+        {
+          xp: 5,
+          subject: doubt.subject || null,
+          reason: 'answer_submitted',
+          description: `Answered "${doubt.title}"`,
+          doubtId: doubt.id,
+          answerId,
+          notifyXp: true,
+        },
+        tx
+      );
+      await recordAnswerStreak(req.user.id, localDate, tx);
+      return { unlocked };
+    });
+
+    await createNotification(
+      doubt.author_id,
+      'new_answer',
+      'New answer to your doubt!',
+      `${req.user.full_name} answered "${doubt.title}".`,
+      { doubtId: doubt.id, answerId }
+    );
+
+    const answers = await enrichAnswers(doubt.id, req.user.id);
+    const created = answers.find((a) => a.id === answerId);
+    res.status(201).json({ answer: created, answers, unlocked: out.unlocked || [] });
+  })
+);
+
+router.put(
+  '/answers/:answerId',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const answer = await db.get('SELECT * FROM answers WHERE id = ?', [req.params.answerId]);
+    if (!answer) return res.status(404).json({ error: 'Answer not found' });
+    if (answer.author_id !== req.user.id) {
+      return res.status(403).json({ error: 'You can only edit your own answers.' });
+    }
+    const content = String(req.body?.content || '').trim();
+    if (content.length < 10 || content.length > 10000) {
+      return res.status(400).json({ error: 'Answer must be between 10 and 10,000 characters.' });
+    }
+    await db.run('UPDATE answers SET content = ?, updated_at = ? WHERE id = ?', [content, Date.now(), answer.id]);
+    const answers = await enrichAnswers(answer.doubt_id, req.user.id);
+    res.json({ answers });
+  })
+);
+
+router.delete(
+  '/answers/:answerId',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const answer = await db.get('SELECT * FROM answers WHERE id = ?', [req.params.answerId]);
+    if (!answer) return res.status(404).json({ error: 'Answer not found' });
+    if (answer.author_id !== req.user.id && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'You can only delete your own answers.' });
+    }
+    await db.transaction(async (tx) => {
+      const txSumRow = await tx.get(
+        'SELECT COALESCE(SUM(amount), 0) AS total FROM xp_transactions WHERE answer_id = ? AND user_id = ?',
+        [answer.id, answer.author_id]
+      );
+      const earnedOnAnswer = Number(txSumRow?.total || 0);
+      if (earnedOnAnswer > 0) {
+        await awardXpAndReputation(
+          answer.author_id,
+          {
+            xp: -earnedOnAnswer,
+            reason: 'answer_deleted',
+            description: 'Reversed XP for deleted answer',
+            doubtId: answer.doubt_id,
+            answerId: answer.id,
+          },
+          tx
+        );
+      }
+      await tx.run('DELETE FROM answers WHERE id = ?', [answer.id]);
+    });
+    res.json({ ok: true });
+  })
+);
+
+// Star Rating System: Only question owner can rate; 1..5 stars; supports create/update/remove with XP delta
+router.post(
+  '/answers/:answerId/rate',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const numRating = Number(req.body?.rating);
+    if (!Number.isInteger(numRating) || numRating < 1 || numRating > 5) {
+      return res.status(400).json({ error: 'Rating must be an integer between 1 and 5.' });
+    }
+    const feedback = String(req.body?.feedback || '').trim().slice(0, 500);
+    const answer = await db.get('SELECT * FROM answers WHERE id = ?', [req.params.answerId]);
+    if (!answer) return res.status(404).json({ error: 'Answer not found' });
+    const doubt = await db.get('SELECT * FROM doubts WHERE id = ?', [answer.doubt_id]);
+    if (!doubt) return res.status(404).json({ error: 'Doubt not found' });
+
+    if (answer.author_id === req.user.id) {
+      return res.status(403).json({ error: 'You cannot rate your own answer.' });
+    }
+    if (doubt.author_id !== req.user.id) {
+      return res.status(403).json({ error: 'Only the person who asked the question can rate answers.' });
+    }
+
+    const newXp = RATING_XP[numRating];
+    const now = Date.now();
+
+    const result = await db.transaction(async (tx) => {
+      const existing = await tx.get(
+        'SELECT * FROM answer_ratings WHERE answer_id = ? AND rater_id = ?',
+        [answer.id, req.user.id]
+      );
+      let deltaXp = newXp;
+      let isUpdate = false;
+
+      if (existing) {
+        isUpdate = true;
+        deltaXp = newXp - Number(existing.xp_awarded || 0);
+        await tx.run(
+          'UPDATE answer_ratings SET rating = ?, feedback = ?, xp_awarded = ?, updated_at = ? WHERE id = ?',
+          [numRating, feedback, newXp, now, existing.id]
+        );
+      } else {
+        await tx.run(
+          `INSERT INTO answer_ratings (id, answer_id, doubt_id, rater_id, rating, feedback, xp_awarded, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [uid('rat'), answer.id, doubt.id, req.user.id, numRating, feedback, newXp, now, now]
+        );
+      }
+
+      if (deltaXp !== 0) {
+        await awardXpAndReputation(
+          answer.author_id,
+          {
+            xp: deltaXp,
+            reputation: !isUpdate && numRating >= 4 ? 5 : 0,
+            subject: doubt.subject || null,
+            reason: isUpdate ? 'answer_rating_updated' : 'answer_rating',
+            description: `${isUpdate ? 'Updated' : 'Received'} ${numRating}-star (${RATING_LABELS[numRating]}) rating on "${doubt.title}"`,
+            doubtId: doubt.id,
+            answerId: answer.id,
+            notifyXp: deltaXp > 0,
+          },
+          tx
+        );
+      }
+
+      const agg = await tx.get(
+        'SELECT COALESCE(AVG(rating), 0) AS avg_r, COUNT(*) AS cnt FROM answer_ratings WHERE answer_id = ?',
+        [answer.id]
+      );
+      const avgRating = Number(Number(agg?.avg_r || 0).toFixed(2));
+      const ratingCount = Number(agg?.cnt || 0);
+      await tx.run(
+        'UPDATE answers SET avg_rating = ?, rating_count = ?, rating = ?, updated_at = ? WHERE id = ?',
+        [avgRating, ratingCount, avgRating, now, answer.id]
+      );
+
+      return { avgRating, ratingCount, deltaXp, isUpdate };
+    });
+
+    await createNotification(
+      answer.author_id,
+      'rating_received',
+      `Received ${numRating}★ (${RATING_LABELS[numRating]})`,
+      `Your answer on "${doubt.title}" was rated ${numRating}/5${newXp > 0 ? ` (+${newXp} XP)` : ''}.`,
+      { doubtId: doubt.id, answerId: answer.id, rating: numRating }
+    );
+
+    const answers = await enrichAnswers(doubt.id, req.user.id);
+    res.status(result.isUpdate ? 200 : 201).json({
+      ok: true,
+      rating: numRating,
+      avg_rating: Number(result.avgRating.toFixed(1)),
+      rating_count: result.ratingCount,
+      answers,
+    });
+  })
+);
+
+router.delete(
+  '/answers/:answerId/rate',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const answer = await db.get('SELECT * FROM answers WHERE id = ?', [req.params.answerId]);
+    if (!answer) return res.status(404).json({ error: 'Answer not found' });
+    const doubt = await db.get('SELECT * FROM doubts WHERE id = ?', [answer.doubt_id]);
+    if (!doubt || doubt.author_id !== req.user.id) {
+      return res.status(403).json({ error: 'Only the question author can remove their rating.' });
+    }
+
+    const removed = await db.transaction(async (tx) => {
+      const existing = await tx.get(
+        'SELECT * FROM answer_ratings WHERE answer_id = ? AND rater_id = ?',
+        [answer.id, req.user.id]
+      );
+      if (!existing) return false;
+      await tx.run('DELETE FROM answer_ratings WHERE id = ?', [existing.id]);
+      const oldXp = Number(existing.xp_awarded || 0);
+      if (oldXp > 0) {
+        await awardXpAndReputation(
+          answer.author_id,
+          {
+            xp: -oldXp,
+            reason: 'answer_rating_removed',
+            description: `Rating removed on "${doubt.title}"`,
+            doubtId: doubt.id,
+            answerId: answer.id,
+          },
+          tx
+        );
+      }
+      const agg = await tx.get(
+        'SELECT COALESCE(AVG(rating), 0) AS avg_r, COUNT(*) AS cnt FROM answer_ratings WHERE answer_id = ?',
+        [answer.id]
+      );
+      const avgRating = Number(Number(agg?.avg_r || 0).toFixed(2));
+      const ratingCount = Number(agg?.cnt || 0);
+      await tx.run(
+        'UPDATE answers SET avg_rating = ?, rating_count = ?, rating = ? WHERE id = ?',
+        [avgRating, ratingCount, ratingCount > 0 ? avgRating : null, answer.id]
+      );
+      return true;
+    });
+
+    if (!removed) return res.status(404).json({ error: 'Rating not found' });
+    const answers = await enrichAnswers(doubt.id, req.user.id);
+    res.json({ ok: true, answers });
+  })
+);
+
+// Helpful Voting System: toggle vote; prevent self-voting; +10 XP once at 10 votes
+router.post(
+  '/answers/:answerId/vote',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const answer = await db.get('SELECT * FROM answers WHERE id = ?', [req.params.answerId]);
+    if (!answer) return res.status(404).json({ error: 'Answer not found' });
+    if (answer.author_id === req.user.id) {
+      return res.status(403).json({ error: 'You cannot vote on your own answer.' });
+    }
+    const doubt = await db.get('SELECT id, title, subject FROM doubts WHERE id = ?', [answer.doubt_id]);
+
+    const resData = await db.transaction(async (tx) => {
+      const existing = await tx.get(
+        'SELECT id FROM answer_votes WHERE answer_id = ? AND user_id = ?',
+        [answer.id, req.user.id]
+      );
+      let voted = false;
+      if (existing) {
+        await tx.run('DELETE FROM answer_votes WHERE id = ?', [existing.id]);
+      } else {
+        voted = true;
+        await tx.run('INSERT INTO answer_votes (id, answer_id, user_id, created_at) VALUES (?, ?, ?, ?)', [
+          uid('vot'),
+          answer.id,
+          req.user.id,
+          Date.now(),
+        ]);
+      }
+      const cntRow = await tx.get('SELECT COUNT(*) AS c FROM answer_votes WHERE answer_id = ?', [answer.id]);
+      const helpfulCount = Number(cntRow?.c || 0);
+      await tx.run('UPDATE answers SET helpful_count = ? WHERE id = ?', [helpfulCount, answer.id]);
+
+      const freshAns = await tx.get('SELECT helpful_reward_given FROM answers WHERE id = ?', [answer.id]);
+      let milestoneAwarded = false;
+      if (helpfulCount >= 10 && Number(freshAns?.helpful_reward_given || 0) === 0) {
+        await tx.run('UPDATE answers SET helpful_reward_given = 1 WHERE id = ?', [answer.id]);
+        milestoneAwarded = true;
+        await awardXpAndReputation(
+          answer.author_id,
+          {
+            xp: 10,
+            reputation: 5,
+            subject: doubt?.subject || null,
+            reason: 'helpful_milestone_10',
+            description: `Answer reached 10 helpful votes on "${doubt?.title || 'a doubt'}"`,
+            doubtId: answer.doubt_id,
+            answerId: answer.id,
+            notifyXp: true,
+          },
+          tx
+        );
+      }
+
+      return { voted, helpfulCount, milestoneAwarded };
+    });
+
+    if (resData.voted) {
+      await createNotification(
+        answer.author_id,
+        'helpful_vote',
+        'Your answer was marked Helpful!',
+        `${req.user.full_name} found your answer helpful (${resData.helpfulCount} total votes).`,
+        { doubtId: answer.doubt_id, answerId: answer.id }
+      );
+    }
+
+    const answers = await enrichAnswers(answer.doubt_id, req.user.id);
+    res.json({ ok: true, voted: resData.voted, helpful_count: resData.helpfulCount, answers });
+  })
+);
+
+// Accepted Answer System: only question owner; one accepted answer per question; +25 XP (reversible on change/unaccept)
+router.post(
+  '/answers/:answerId/accept',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const answer = await db.get('SELECT * FROM answers WHERE id = ?', [req.params.answerId]);
+    if (!answer) return res.status(404).json({ error: 'Answer not found' });
+    const doubt = await db.get('SELECT * FROM doubts WHERE id = ?', [answer.doubt_id]);
+    if (!doubt) return res.status(404).json({ error: 'Doubt not found' });
+
+    if (doubt.author_id !== req.user.id) {
+      return res.status(403).json({ error: 'Only the question owner can accept an answer.' });
+    }
+    if (answer.author_id === req.user.id) {
+      return res.status(403).json({ error: 'You cannot accept your own answer.' });
+    }
+
+    const now = Date.now();
+    const out = await db.transaction(async (tx) => {
+      const wasAccepted = Number(answer.is_accepted) === 1;
+      const prevAccepted = await tx.get(
+        'SELECT * FROM answers WHERE doubt_id = ? AND is_accepted = 1',
+        [doubt.id]
+      );
+
+      if (prevAccepted) {
+        await tx.run('UPDATE answers SET is_accepted = 0 WHERE id = ?', [prevAccepted.id]);
+        await tx.run(
+          'UPDATE user_gamification SET doubts_solved = CASE WHEN doubts_solved > 0 THEN doubts_solved - 1 ELSE 0 END WHERE user_id = ?',
+          [prevAccepted.author_id]
+        );
+        await awardXpAndReputation(
+          prevAccepted.author_id,
+          {
+            xp: -25,
+            reputation: -10,
+            reason: 'answer_unaccepted',
+            description: `Accepted status removed on "${doubt.title}"`,
+            doubtId: doubt.id,
+            answerId: prevAccepted.id,
+          },
+          tx
+        );
+      }
+
+      if (wasAccepted) {
+        return { accepted: false };
+      }
+
+      await tx.run('UPDATE answers SET is_accepted = 1 WHERE id = ?', [answer.id]);
+      await tx.run("UPDATE doubts SET status = 'Resolved', resolved_at = COALESCE(resolved_at, ?) WHERE id = ?", [
+        now,
+        doubt.id,
+      ]);
+      await tx.run('UPDATE user_gamification SET doubts_solved = doubts_solved + 1 WHERE user_id = ?', [
+        answer.author_id,
+      ]);
+      const unlocked = await awardXpAndReputation(
+        answer.author_id,
+        {
+          xp: 25,
+          reputation: 10,
+          subject: doubt.subject || null,
+          reason: 'answer_accepted',
+          description: `Answer accepted as best solution on "${doubt.title}"`,
+          doubtId: doubt.id,
+          answerId: answer.id,
+          notifyXp: true,
+        },
+        tx
+      );
+      return { accepted: true, unlocked: unlocked || [] };
+    });
+
+    if (out.accepted) {
+      await createNotification(
+        answer.author_id,
+        'answer_accepted',
+        'Your answer was accepted!',
+        `Your answer to "${doubt.title}" was marked as the Accepted Answer (+25 XP).`,
+        { doubtId: doubt.id, answerId: answer.id }
+      );
+    }
+
+    const [updatedDoubt, answers] = await Promise.all([
+      db.get('SELECT * FROM doubts WHERE id = ?', [doubt.id]).then((r) => sanitizeDoubt(r, req.user)),
+      enrichAnswers(doubt.id, req.user.id),
+    ]);
+    res.json({ ok: true, accepted: out.accepted, doubt: updatedDoubt, answers, unlocked: out.unlocked || [] });
+  })
+);
+
+// Comments below answers
+router.post(
+  '/answers/:answerId/comments',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const content = String(req.body?.content || '').trim();
+    if (content.length < 2 || content.length > 1000) {
+      return res.status(400).json({ error: 'Comment must be between 2 and 1,000 characters.' });
+    }
+    const answer = await db.get('SELECT * FROM answers WHERE id = ?', [req.params.answerId]);
+    if (!answer) return res.status(404).json({ error: 'Answer not found' });
+    const doubt = await db.get('SELECT id, title FROM doubts WHERE id = ?', [answer.doubt_id]);
+
+    const commentId = uid('cmt');
+    const now = Date.now();
+    await db.run(
+      'INSERT INTO answer_comments (id, answer_id, doubt_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [commentId, answer.id, answer.doubt_id, req.user.id, content, now]
+    );
+
+    if (answer.author_id !== req.user.id) {
+      await createNotification(
+        answer.author_id,
+        'answer_comment',
+        'New comment on your answer',
+        `${req.user.full_name} commented on your answer to "${doubt?.title || 'a doubt'}".`,
+        { doubtId: answer.doubt_id, answerId: answer.id, commentId }
+      );
+    }
+
+    const answers = await enrichAnswers(answer.doubt_id, req.user.id);
+    res.status(201).json({ ok: true, answers });
+  })
+);
+
+// Reporting inappropriate answers or comments (does not auto-delete)
+router.post(
+  '/report',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { targetType, targetId, category, details = '' } = req.body || {};
+    if (!['answer', 'comment'].includes(targetType) || !targetId) {
+      return res.status(400).json({ error: 'Valid targetType (answer or comment) and targetId are required.' });
+    }
+    if (!REPORT_CATEGORIES.has(category)) {
+      return res.status(400).json({ error: 'Invalid report category.' });
+    }
+
+    const target =
+      targetType === 'answer'
+        ? await db.get('SELECT id, author_id FROM answers WHERE id = ?', [targetId])
+        : await db.get('SELECT id, author_id FROM answer_comments WHERE id = ?', [targetId]);
+    if (!target) return res.status(404).json({ error: 'Reported content not found.' });
+    if (target.author_id === req.user.id) {
+      return res.status(400).json({ error: 'You cannot report your own content.' });
+    }
+
+    const existing = await db.get(
+      'SELECT id FROM content_reports WHERE reporter_id = ? AND target_type = ? AND target_id = ?',
+      [req.user.id, targetType, targetId]
+    );
+    if (existing) {
+      return res.status(409).json({ error: 'You have already reported this content.' });
+    }
+
+    const id = uid('rep');
+    await db.run(
+      'INSERT INTO content_reports (id, reporter_id, target_type, target_id, category, details, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [id, req.user.id, targetType, targetId, category, String(details).trim().slice(0, 500), 'pending', Date.now()]
+    );
+    res.status(201).json({ ok: true, reportId: id, message: 'Report submitted for moderation review.' });
   })
 );
 
