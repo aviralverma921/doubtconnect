@@ -3,8 +3,10 @@ const express = require('express');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { db, UPLOAD_DIR } = require('./server/db');
 const { attachUser } = require('./server/security');
+const { isEmailConfigured, buildOtpEmailHtml, sendMail } = require('./server/mailer');
 const { initWebSocket } = require('./server/ws');
 const { seedBadges } = require('./server/gamification');
 
@@ -54,6 +56,59 @@ app.use(express.json({ limit: '2mb' }));
 app.use(attachUser);
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
+
+const resendTestHits = new Map();
+app.post('/api/debug/test-resend', async (req, res) => {
+  const secret = (process.env.RESEND_TEST_SECRET || '').trim();
+  const headerSecret = String(req.headers['x-test-secret'] || '');
+  const hasValidSecret =
+    Boolean(secret) &&
+    headerSecret.length === secret.length &&
+    crypto.timingSafeEqual(Buffer.from(headerSecret), Buffer.from(secret));
+
+  if (!req.user && !hasValidSecret) {
+    return res.status(401).json({ error: 'Authentication required to run the Resend delivery test.' });
+  }
+
+  const now = Date.now();
+  const rateKey = req.user?.id || req.ip;
+  const recent = (resendTestHits.get(rateKey) || []).filter((t) => now - t < 5 * 60 * 1000);
+  if (recent.length >= 5) {
+    return res.status(429).json({ error: 'Too many test email requests. Please wait a few minutes.' });
+  }
+  recent.push(now);
+  resendTestHits.set(rateKey, recent);
+
+  const TEST_RECIPIENT = 'aviralverma2050@gmail.com';
+  const configuredFrom = process.env.EMAIL_FROM || process.env.RESEND_FROM || 'DoubtConnect <onboarding@resend.dev>';
+  const fromMatch = String(configuredFrom).match(/@([a-zA-Z0-9.-]+)/);
+  const fromDomain = fromMatch ? fromMatch[1] : 'unknown';
+
+  const result = await sendMail({
+    to: TEST_RECIPIENT,
+    subject: 'DoubtConnect Resend Delivery Test',
+    text: 'This is a safe test email from DoubtConnect confirming Resend API delivery.',
+    html: buildOtpEmailHtml({
+      title: 'Resend Delivery Test',
+      subtitle: 'This is a safe diagnostic email from DoubtConnect confirming that Resend API delivery is working.',
+      code: 'TEST01',
+      expiresMinutes: 5,
+    }),
+  });
+
+  res.status(result.sent ? 200 : result.configured ? 502 : 503).json({
+    ok: result.sent,
+    to: TEST_RECIPIENT,
+    fromDomain,
+    emailConfigured: isEmailConfigured(),
+    sent: result.sent,
+    id: result.id || null,
+    errorName: result.errorName || null,
+    statusCode: result.statusCode || null,
+    reason: result.reason || null,
+  });
+});
+
 app.use('/api/auth', authRoutes);
 app.use('/api/community', communityRoutes);
 app.use('/api/games', gamesRoutes);

@@ -751,6 +751,26 @@ async function run() {
           !JSON.stringify(resendErrReg.data).includes('re_test_mocked_key_never_logged'),
         'Resend API errors handled gracefully without exposing API key'
       );
+
+      // Protected temporary Resend test endpoint
+      const testResendUnauth = await req('POST', '/api/debug/test-resend');
+      ok(testResendUnauth.status === 401, 'POST /api/debug/test-resend rejects unauthenticated requests');
+
+      let capturedTestTo = null;
+      setMailTestHandler(async (mail) => {
+        capturedTestTo = mail.to;
+        return { data: { id: 're_diag_456' } };
+      });
+      const testResendAuth = await req('POST', '/api/debug/test-resend', { to: 'attacker@evil.com' }, stuCookie);
+      ok(
+        testResendAuth.status === 200 &&
+          testResendAuth.data.sent === true &&
+          testResendAuth.data.id === 're_diag_456' &&
+          capturedTestTo === 'aviralverma2050@gmail.com' &&
+          !JSON.stringify(testResendAuth.data).includes('re_test_mocked_key_never_logged'),
+        'POST /api/debug/test-resend sends only to aviralverma2050@gmail.com when authorized'
+      );
+
       setMailTestHandler(null);
       if (prevResendKey === undefined) delete process.env.RESEND_API_KEY;
       else process.env.RESEND_API_KEY = prevResendKey;

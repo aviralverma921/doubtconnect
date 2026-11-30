@@ -104,6 +104,8 @@ async function sendMail({ to, subject, text, html }) {
         return {
           sent: false,
           configured: true,
+          errorName: mocked.error.name || 'resend_error',
+          statusCode: mocked.error.statusCode || null,
           reason: String(mocked.error.message || mocked.error || 'Resend email delivery failed.'),
         };
       }
@@ -122,12 +124,16 @@ async function sendMail({ to, subject, text, html }) {
   }
 
   if (!isEmailConfigured()) {
+    console.error('[mailer] Email not sent: RESEND_API_KEY is not configured.');
     return {
       sent: false,
       configured: false,
       reason: 'Email service is not configured. Set RESEND_API_KEY and EMAIL_FROM in .env.',
     };
   }
+
+  const fromMatch = String(from).match(/@([a-zA-Z0-9.-]+)/);
+  const fromDomain = fromMatch ? fromMatch[1] : 'unknown';
 
   try {
     const resend = new Resend(String(process.env.RESEND_API_KEY).trim());
@@ -140,9 +146,17 @@ async function sendMail({ to, subject, text, html }) {
     });
 
     if (error) {
+      console.error('[mailer] Resend API error:', {
+        name: error.name || 'resend_error',
+        statusCode: error.statusCode || null,
+        fromDomain,
+        message: error.message || 'Resend API rejected the email request.',
+      });
       return {
         sent: false,
         configured: true,
+        errorName: error.name || 'resend_error',
+        statusCode: error.statusCode || null,
         reason: error.message || 'Resend API rejected the email request.',
       };
     }
@@ -153,6 +167,10 @@ async function sendMail({ to, subject, text, html }) {
       id: data?.id || null,
     };
   } catch (err) {
+    console.error('[mailer] Resend request failed:', {
+      fromDomain,
+      message: err?.message || 'Unable to reach Resend email service.',
+    });
     return {
       sent: false,
       configured: true,
