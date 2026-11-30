@@ -398,15 +398,6 @@ export const ProfileAndSettingsPage: React.FC<{
                     setSavedMsg('Telegram Login is not configured on this server yet.');
                     return;
                   }
-                  (window as any).onTelegramLink = async (tgUser: any) => {
-                    try {
-                      await apiFetch('/api/auth/telegram/link', { method: 'POST', body: JSON.stringify(tgUser) });
-                      setSavedMsg('Telegram account linked!');
-                      onUpdated();
-                    } catch (err: any) {
-                      setSavedMsg(err.message);
-                    }
-                  };
                   const slot = document.getElementById('tg-link-slot');
                   if (slot && slot.childElementCount === 0) {
                     const s = document.createElement('script');
@@ -414,7 +405,8 @@ export const ProfileAndSettingsPage: React.FC<{
                     s.async = true;
                     s.setAttribute('data-telegram-login', p.telegramBotUsername);
                     s.setAttribute('data-size', 'medium');
-                    s.setAttribute('data-onauth', 'onTelegramLink(user)');
+                    s.setAttribute('data-auth-url', `${window.location.origin}/api/auth/telegram/link-callback`);
+                    s.setAttribute('data-request-access', 'write');
                     slot.appendChild(s);
                   }
                 }}

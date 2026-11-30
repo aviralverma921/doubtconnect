@@ -6,6 +6,7 @@ const {
   hashPassword,
   verifyPassword,
   hashToken,
+  parseCookies,
   setSessionCookie,
   clearSessionCookie,
   requireAuth,
@@ -655,7 +656,9 @@ router.get(
   asyncHandler(async (req, res) => {
     try {
       const { code, state } = req.query;
-      if (!code || !state || !req.headers.cookie?.includes(`oauth_state=${state}`)) {
+      const cookies = parseCookies(req);
+      res.clearCookie('oauth_state');
+      if (!code || !state || !cookies.oauth_state || cookies.oauth_state !== String(state)) {
         return res.redirect('/login?error=oauth_state_invalid');
       }
       const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -726,7 +729,9 @@ router.get(
   asyncHandler(async (req, res) => {
     try {
       const { code, state } = req.query;
-      if (!code || !state || !req.headers.cookie?.includes(`oauth_state=${state}`)) {
+      const cookies = parseCookies(req);
+      res.clearCookie('oauth_state');
+      if (!code || !state || !cookies.oauth_state || cookies.oauth_state !== String(state)) {
         return res.redirect('/login?error=oauth_state_invalid');
       }
       const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
@@ -777,6 +782,90 @@ router.get(
   })
 );
 
+async function upsertTelegramUser(payload) {
+  const now = Date.now();
+  const tgId = String(payload.id);
+  const fullName =
+    [payload.first_name, payload.last_name].filter(Boolean).join(' ').trim() ||
+    (payload.username ? String(payload.username).trim() : '') ||
+    `Telegram User ${tgId}`;
+  const photoUrl = payload.photo_url ? String(payload.photo_url).trim() : '';
+  const candidateUsername =
+    payload.username && /^[a-zA-Z0-9_]{3,24}$/.test(String(payload.username).trim())
+      ? String(payload.username).trim()
+      : null;
+
+  let user = await db.get(
+    "SELECT * FROM users WHERE telegram_id = ? OR (provider = 'telegram' AND provider_id = ?)",
+    [tgId, tgId]
+  );
+  let isNewUser = false;
+
+  if (!user) {
+    isNewUser = true;
+    const userId = uid('s');
+    let safeUsername = null;
+    if (candidateUsername) {
+      const taken = await db.get('SELECT id FROM users WHERE LOWER(username) = LOWER(?)', [candidateUsername]);
+      if (!taken) safeUsername = candidateUsername;
+    }
+    await db.run(
+      `INSERT INTO users (id, email, username, full_name, role, provider, provider_id, telegram_id, email_verified, avatar_url, created_at, last_login_at)
+       VALUES (?, NULL, ?, ?, 'student', 'telegram', ?, ?, 1, ?, ?, ?)`,
+      [userId, safeUsername, fullName, tgId, tgId, photoUrl, now, now]
+    );
+    await ensureProfileAndGamification(userId);
+    user = { id: userId };
+  } else {
+    let usernameToSet = user.username || null;
+    if (!usernameToSet && candidateUsername) {
+      const taken = await db.get('SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?', [
+        candidateUsername,
+        user.id,
+      ]);
+      if (!taken) usernameToSet = candidateUsername;
+    }
+    await db.run(
+      `UPDATE users SET
+        last_login_at = ?,
+        telegram_id = COALESCE(telegram_id, ?),
+        username = COALESCE(username, ?),
+        avatar_url = CASE WHEN ? != '' THEN ? ELSE avatar_url END
+       WHERE id = ?`,
+      [now, tgId, usernameToSet, photoUrl, photoUrl, user.id]
+    );
+    await ensureProfileAndGamification(user.id);
+  }
+
+  const safeUser = await db.get(
+    'SELECT id, email, username, full_name, role, provider, telegram_id, email_verified, avatar_url, created_at FROM users WHERE id = ?',
+    [user.id]
+  );
+  const prof = await db.get('SELECT college_name, school_name, course FROM user_profiles WHERE user_id = ?', [user.id]);
+  const needsOnboarding = !prof?.college_name && !prof?.school_name && !prof?.course;
+  return { user: safeUser, isNewUser, needsOnboarding };
+}
+
+router.get(
+  '/telegram/callback',
+  asyncHandler(async (req, res) => {
+    if (!limitAuth(`tg_login:${req.ip}`, 20, 5 * 60 * 1000)) {
+      return res.redirect('/login?error=telegram_rate_limited');
+    }
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+    if (!botToken) {
+      return res.redirect('/login?error=telegram_not_configured');
+    }
+    const payload = req.query || {};
+    if (!verifyTelegramAuth(payload, botToken)) {
+      return res.redirect('/login?error=telegram_auth_failed');
+    }
+    const result = await upsertTelegramUser(payload);
+    setSessionCookie(res, result.user.id, true);
+    res.redirect('/dashboard');
+  })
+);
+
 router.post(
   '/telegram',
   asyncHandler(async (req, res) => {
@@ -793,69 +882,62 @@ router.post(
     if (!verifyTelegramAuth(payload, botToken)) {
       return res.status(401).json({ error: 'Invalid, incomplete, or expired Telegram authentication payload.' });
     }
+    const result = await upsertTelegramUser(payload);
+    setSessionCookie(res, result.user.id, true);
+    res.json(result);
+  })
+);
 
-    const now = Date.now();
-    const tgId = String(payload.id);
-    const fullName =
-      [payload.first_name, payload.last_name].filter(Boolean).join(' ').trim() ||
-      (payload.username ? String(payload.username).trim() : '') ||
-      `Telegram User ${tgId}`;
-    const photoUrl = payload.photo_url ? String(payload.photo_url).trim() : '';
-    const candidateUsername =
-      payload.username && /^[a-zA-Z0-9_]{3,24}$/.test(String(payload.username).trim())
-        ? String(payload.username).trim()
-        : null;
+async function linkTelegramToUser(userId, payload) {
+  const tgId = String(payload.id);
+  const photoUrl = payload.photo_url ? String(payload.photo_url).trim() : '';
 
-    let user = await db.get(
-      "SELECT * FROM users WHERE telegram_id = ? OR (provider = 'telegram' AND provider_id = ?)",
-      [tgId, tgId]
-    );
-    let isNewUser = false;
+  // Prevent linking one Telegram account to multiple users or taking over another account
+  const conflict = await db.get(
+    "SELECT id FROM users WHERE (telegram_id = ? OR (provider = 'telegram' AND provider_id = ?)) AND id != ?",
+    [tgId, tgId, userId]
+  );
+  if (conflict) {
+    return { status: 409, error: 'This Telegram account is already linked to another user.' };
+  }
 
-    if (!user) {
-      isNewUser = true;
-      const userId = uid('s');
-      let safeUsername = null;
-      if (candidateUsername) {
-        const taken = await db.get('SELECT id FROM users WHERE LOWER(username) = LOWER(?)', [candidateUsername]);
-        if (!taken) safeUsername = candidateUsername;
-      }
-      await db.run(
-        `INSERT INTO users (id, email, username, full_name, role, provider, provider_id, telegram_id, email_verified, avatar_url, created_at, last_login_at)
-         VALUES (?, NULL, ?, ?, 'student', 'telegram', ?, ?, 1, ?, ?, ?)`,
-        [userId, safeUsername, fullName, tgId, tgId, photoUrl, now, now]
-      );
-      await ensureProfileAndGamification(userId);
-      user = { id: userId };
-    } else {
-      let usernameToSet = user.username || null;
-      if (!usernameToSet && candidateUsername) {
-        const taken = await db.get('SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?', [
-          candidateUsername,
-          user.id,
-        ]);
-        if (!taken) usernameToSet = candidateUsername;
-      }
-      await db.run(
-        `UPDATE users SET
-          last_login_at = ?,
-          telegram_id = COALESCE(telegram_id, ?),
-          username = COALESCE(username, ?),
-          avatar_url = CASE WHEN ? != '' THEN ? ELSE avatar_url END
-         WHERE id = ?`,
-        [now, tgId, usernameToSet, photoUrl, photoUrl, user.id]
-      );
-      await ensureProfileAndGamification(user.id);
+  const current = await db.get('SELECT telegram_id FROM users WHERE id = ?', [userId]);
+  if (current?.telegram_id && current.telegram_id !== tgId) {
+    return { status: 409, error: 'Your account is already linked to a different Telegram account.' };
+  }
+
+  await db.run(
+    "UPDATE users SET telegram_id = ?, avatar_url = CASE WHEN avatar_url = '' AND ? != '' THEN ? ELSE avatar_url END WHERE id = ?",
+    [tgId, photoUrl, photoUrl, userId]
+  );
+
+  const safeUser = await db.get(
+    'SELECT id, email, username, full_name, role, provider, telegram_id, email_verified, avatar_url, created_at FROM users WHERE id = ?',
+    [userId]
+  );
+  return { status: 200, user: safeUser };
+}
+
+router.get(
+  '/telegram/link-callback',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    if (!limitAuth(`tg_link:${req.user.id}`, 10, 5 * 60 * 1000)) {
+      return res.redirect('/settings?error=telegram_rate_limited');
     }
-
-    setSessionCookie(res, user.id, true);
-    const safeUser = await db.get(
-      'SELECT id, email, username, full_name, role, provider, telegram_id, email_verified, avatar_url, created_at FROM users WHERE id = ?',
-      [user.id]
-    );
-    const prof = await db.get('SELECT college_name, school_name, course FROM user_profiles WHERE user_id = ?', [user.id]);
-    const needsOnboarding = !prof?.college_name && !prof?.school_name && !prof?.course;
-    res.json({ user: safeUser, isNewUser, needsOnboarding });
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+    if (!botToken) {
+      return res.redirect('/settings?error=telegram_not_configured');
+    }
+    const payload = req.query || {};
+    if (!verifyTelegramAuth(payload, botToken)) {
+      return res.redirect('/settings?error=telegram_auth_failed');
+    }
+    const result = await linkTelegramToUser(req.user.id, payload);
+    if (result.error) {
+      return res.redirect('/settings?error=telegram_link_conflict');
+    }
+    res.redirect('/settings?telegram_linked=1');
   })
 );
 
@@ -877,33 +959,11 @@ router.post(
       return res.status(401).json({ error: 'Invalid, incomplete, or expired Telegram authentication payload.' });
     }
 
-    const tgId = String(payload.id);
-    const photoUrl = payload.photo_url ? String(payload.photo_url).trim() : '';
-
-    // Prevent linking one Telegram account to multiple users or taking over another account
-    const conflict = await db.get(
-      "SELECT id FROM users WHERE (telegram_id = ? OR (provider = 'telegram' AND provider_id = ?)) AND id != ?",
-      [tgId, tgId, req.user.id]
-    );
-    if (conflict) {
-      return res.status(409).json({ error: 'This Telegram account is already linked to another user.' });
+    const result = await linkTelegramToUser(req.user.id, payload);
+    if (result.error) {
+      return res.status(result.status).json({ error: result.error });
     }
-
-    const current = await db.get('SELECT telegram_id FROM users WHERE id = ?', [req.user.id]);
-    if (current?.telegram_id && current.telegram_id !== tgId) {
-      return res.status(409).json({ error: 'Your account is already linked to a different Telegram account.' });
-    }
-
-    await db.run(
-      "UPDATE users SET telegram_id = ?, avatar_url = CASE WHEN avatar_url = '' AND ? != '' THEN ? ELSE avatar_url END WHERE id = ?",
-      [tgId, photoUrl, photoUrl, req.user.id]
-    );
-
-    const safeUser = await db.get(
-      'SELECT id, email, username, full_name, role, provider, telegram_id, email_verified, avatar_url, created_at FROM users WHERE id = ?',
-      [req.user.id]
-    );
-    res.json({ ok: true, user: safeUser });
+    res.json({ ok: true, user: result.user });
   })
 );
 

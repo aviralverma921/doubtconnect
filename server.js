@@ -21,22 +21,21 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
-const TELEGRAM_CSP_PATHS = new Set(['/login', '/settings']);
-
-function buildCsp(allowEval) {
-  const scriptSrc = allowEval
-    ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://telegram.org"
-    : "script-src 'self' 'unsafe-inline' https://telegram.org";
-  return `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' ws: wss:; frame-src https://oauth.telegram.org;`;
+function buildCsp() {
+  return "default-src 'self'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' ws: wss:; frame-src https://oauth.telegram.org;";
 }
 
 app.use((req, res, next) => {
-  res.set({
+  const headers = {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
-    'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': buildCsp(TELEGRAM_CSP_PATHS.has(req.path)),
-  });
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Content-Security-Policy': buildCsp(),
+  };
+  if (process.env.NODE_ENV === 'production') {
+    headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+  }
+  res.set(headers);
   next();
 });
 
@@ -73,10 +72,9 @@ if (fs.existsSync(clientDist)) {
     res.sendFile(path.join(clientDist, 'index.html'));
   });
 } else {
-  app.use(express.static(path.join(__dirname, 'public')));
   app.get('*', (req, res) => {
     if (req.path.startsWith('/api')) return res.status(404).json({ error: 'Not found' });
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    res.status(503).send('Frontend build missing. Run npm run build.');
   });
 }
 

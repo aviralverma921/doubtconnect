@@ -140,6 +140,7 @@ module.exports = {
   hashPassword,
   verifyPassword,
   hashToken,
+  parseCookies,
   verifySession,
   setSessionCookie,
   clearSessionCookie,

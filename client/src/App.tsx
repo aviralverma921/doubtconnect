@@ -28,6 +28,7 @@ import { CommunityPage } from './components/CommunityPage';
 import { BrainGymPage } from './components/BrainGymPage';
 import { AiBuddyPage, AskDoubtPage, DoubtsListAndDetailPage } from './components/DoubtConnectPages';
 import { AchievementsAndLeaderboardsPage } from './components/GamificationPages';
+import { AboutPage, PrivacyPolicyPage, TermsPage } from './components/LegalPages';
 import { MessagesPage, MyLearningPage, NotificationsPage, ProfileAndSettingsPage } from './components/LearningAndSettingsPages';
 
 type Route =
@@ -37,6 +38,9 @@ type Route =
   | '/forgot-password'
   | '/reset-password'
   | '/verify-email'
+  | '/privacy'
+  | '/terms'
+  | '/about'
   | '/dashboard'
   | '/ask'
   | '/helpers'
@@ -137,6 +141,17 @@ export function App() {
     );
   }
 
+  // Public legal & info routes
+  if (route === '/privacy') {
+    return <PrivacyPolicyPage navigate={navigate} />;
+  }
+  if (route === '/terms') {
+    return <TermsPage navigate={navigate} />;
+  }
+  if (route === '/about') {
+    return <AboutPage navigate={navigate} />;
+  }
+
   // Public auth routes
   if (route === '/login') {
     return <LoginPage onSuccess={() => { loadMe(); navigate('/dashboard'); }} navigate={navigate} />;
@@ -194,6 +209,21 @@ export function App() {
             <img src="/why-it-exists.jpg" alt="Students collaborating on DoubtConnect" className="w-full rounded-2xl object-cover" />
           </div>
         </main>
+
+        <footer className="max-w-6xl mx-auto px-6 py-8 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-slate-500 dark:text-slate-400">
+          <span>© {new Date().getFullYear()} DoubtConnect · Student Peer-Learning Platform</span>
+          <div className="flex items-center gap-5">
+            <button type="button" onClick={() => navigate('/about')} className="hover:text-indigo-600 dark:hover:text-indigo-400">
+              About
+            </button>
+            <button type="button" onClick={() => navigate('/privacy')} className="hover:text-indigo-600 dark:hover:text-indigo-400">
+              Privacy Policy
+            </button>
+            <button type="button" onClick={() => navigate('/terms')} className="hover:text-indigo-600 dark:hover:text-indigo-400">
+              Terms & Conditions
+            </button>
+          </div>
+        </footer>
       </div>
     );
   }

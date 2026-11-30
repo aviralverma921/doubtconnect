@@ -95,20 +95,6 @@ export const LoginPage: React.FC<{
     }
     setError('');
     setTgVisible(true);
-    const w = window as any;
-    w.onTelegramAuth = async (user: any) => {
-      if (tgLoading) return;
-      setTgLoading(true);
-      setError('');
-      try {
-        await apiFetch('/api/auth/telegram', { method: 'POST', body: JSON.stringify(user) });
-        onSuccess();
-      } catch (err: any) {
-        setError(err.message);
-      } finally {
-        setTgLoading(false);
-      }
-    };
     const container = document.getElementById('tg-widget-slot');
     if (container && container.childElementCount === 0) {
       const s = document.createElement('script');
@@ -116,7 +102,7 @@ export const LoginPage: React.FC<{
       s.async = true;
       s.setAttribute('data-telegram-login', providers.telegramBotUsername);
       s.setAttribute('data-size', 'large');
-      s.setAttribute('data-onauth', 'onTelegramAuth(user)');
+      s.setAttribute('data-auth-url', `${window.location.origin}/api/auth/telegram/callback`);
       s.setAttribute('data-request-access', 'write');
       container.appendChild(s);
     }
@@ -148,6 +134,7 @@ export const LoginPage: React.FC<{
               <input
                 type="email"
                 required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
@@ -163,6 +150,7 @@ export const LoginPage: React.FC<{
               <input
                 type={showPw ? 'text' : 'password'}
                 required
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter your password"
@@ -207,53 +195,63 @@ export const LoginPage: React.FC<{
           </button>
         </form>
 
-        <div className="relative my-6">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-slate-200 dark:border-slate-800" />
-          </div>
-          <div className="relative flex justify-center text-xs uppercase">
-            <span className="bg-white dark:bg-slate-900 px-3 text-slate-400">Or continue with</span>
-          </div>
-        </div>
+        {providers && (providers.google || providers.github || providers.telegram) && (
+          <>
+            <div className="relative my-6">
+              <div className="absolute inset-0 flex items-center">
+                <div className="w-full border-t border-slate-200 dark:border-slate-800" />
+              </div>
+              <div className="relative flex justify-center text-xs uppercase">
+                <span className="bg-white dark:bg-slate-900 px-3 text-slate-400">Or continue with</span>
+              </div>
+            </div>
 
-        <div className="grid grid-cols-3 gap-2.5">
-          <button
-            type="button"
-            onClick={() => handleOAuth('google')}
-            className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition"
-          >
-            <svg className="w-4 h-4" viewBox="0 0 24 24">
-              <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5a5.6 5.6 0 0 1-2.4 3.7v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z" />
-              <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1A12 12 0 0 0 12 24z" />
-              <path fill="#FBBC05" d="M5.3 14.2A7.2 7.2 0 0 1 5 12c0-.8.1-1.5.3-2.2V6.7H1.3A12 12 0 0 0 0 12c0 1.9.5 3.8 1.3 5.3l4-3.1z" />
-              <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0A12 12 0 0 0 1.3 6.7l4 3.1c.9-2.9 3.6-5 6.7-5z" />
-            </svg>
-            Google
-          </button>
-          <button
-            type="button"
-            onClick={() => handleOAuth('github')}
-            className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition"
-          >
-            <Github className="w-4 h-4" />
-            GitHub
-          </button>
-          <button
-            type="button"
-            disabled={tgLoading}
-            onClick={handleTelegram}
-            className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition disabled:opacity-60"
-          >
-            {tgLoading ? <Loader2 className="w-4 h-4 animate-spin text-sky-500" /> : <Send className="w-4 h-4 text-sky-500" />}
-            Telegram
-          </button>
-        </div>
-        {tgVisible && (
-          <p className="mt-3 text-center text-xs text-slate-500">
-            {tgLoading ? 'Authenticating with Telegram...' : 'Complete sign-in with the Telegram widget below:'}
-          </p>
+            <div className="flex flex-wrap gap-2.5">
+              {providers.google && (
+                <button
+                  type="button"
+                  onClick={() => handleOAuth('google')}
+                  className="flex-1 min-w-[100px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition"
+                >
+                  <svg className="w-4 h-4" viewBox="0 0 24 24">
+                    <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5a5.6 5.6 0 0 1-2.4 3.7v3h3.9c2.3-2.1 3.5-5.2 3.5-8.8z" />
+                    <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-3l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1A12 12 0 0 0 12 24z" />
+                    <path fill="#FBBC05" d="M5.3 14.2A7.2 7.2 0 0 1 5 12c0-.8.1-1.5.3-2.2V6.7H1.3A12 12 0 0 0 0 12c0 1.9.5 3.8 1.3 5.3l4-3.1z" />
+                    <path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0A12 12 0 0 0 1.3 6.7l4 3.1c.9-2.9 3.6-5 6.7-5z" />
+                  </svg>
+                  Google
+                </button>
+              )}
+              {providers.github && (
+                <button
+                  type="button"
+                  onClick={() => handleOAuth('github')}
+                  className="flex-1 min-w-[100px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition"
+                >
+                  <Github className="w-4 h-4" />
+                  GitHub
+                </button>
+              )}
+              {providers.telegram && (
+                <button
+                  type="button"
+                  disabled={tgLoading}
+                  onClick={handleTelegram}
+                  className="flex-1 min-w-[100px] flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition disabled:opacity-60"
+                >
+                  {tgLoading ? <Loader2 className="w-4 h-4 animate-spin text-sky-500" /> : <Send className="w-4 h-4 text-sky-500" />}
+                  Telegram
+                </button>
+              )}
+            </div>
+            {tgVisible && (
+              <p className="mt-3 text-center text-xs text-slate-500">
+                {tgLoading ? 'Authenticating with Telegram...' : 'Complete sign-in with the Telegram widget below:'}
+              </p>
+            )}
+            <div id="tg-widget-slot" className="mt-2 w-full flex justify-center overflow-x-auto" />
+          </>
         )}
-        <div id="tg-widget-slot" className="mt-2 w-full flex justify-center overflow-x-auto" />
 
         <p className="mt-6 text-center text-sm text-slate-500 dark:text-slate-400">
           Don&apos;t have an account?{' '}
@@ -261,6 +259,12 @@ export const LoginPage: React.FC<{
             Create account
           </button>
         </p>
+
+        <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-center gap-4 text-xs text-slate-400">
+          <button type="button" onClick={() => navigate('/about')} className="hover:text-indigo-600">About</button>
+          <button type="button" onClick={() => navigate('/privacy')} className="hover:text-indigo-600">Privacy Policy</button>
+          <button type="button" onClick={() => navigate('/terms')} className="hover:text-indigo-600">Terms</button>
+        </div>
       </div>
     </div>
   );
@@ -448,6 +452,7 @@ export const RegisterPage: React.FC<{
                   <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                   <input
                     required
+                    autoComplete="name"
                     value={form.fullName}
                     onChange={(e) => setForm({ ...form, fullName: e.target.value })}
                     placeholder="Enter your full name"
@@ -460,6 +465,7 @@ export const RegisterPage: React.FC<{
                 <label className="block text-sm font-medium mb-1">Username *</label>
                 <input
                   required
+                  autoComplete="username"
                   value={form.username}
                   onChange={(e) => setForm({ ...form, username: e.target.value })}
                   placeholder="Choose a unique username"
@@ -474,6 +480,7 @@ export const RegisterPage: React.FC<{
                   <input
                     type="email"
                     required
+                    autoComplete="email"
                     value={form.email}
                     onChange={(e) => setForm({ ...form, email: e.target.value })}
                     placeholder="Enter your academic or personal email"
@@ -483,7 +490,7 @@ export const RegisterPage: React.FC<{
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-sm font-medium mb-1">Mobile Number</label>
+                <label className="block text-sm font-medium mb-1">Mobile Number (optional)</label>
                 <div className="flex gap-2">
                   <select
                     value={form.mobileCountryCode}
@@ -496,6 +503,7 @@ export const RegisterPage: React.FC<{
                   </select>
                   <input
                     type="tel"
+                    autoComplete="tel-national"
                     value={form.mobileNumber}
                     onChange={(e) => setForm({ ...form, mobileNumber: e.target.value })}
                     placeholder="Enter your mobile number"
@@ -510,6 +518,7 @@ export const RegisterPage: React.FC<{
                   <input
                     type={showPw ? 'text' : 'password'}
                     required
+                    autoComplete="new-password"
                     value={form.password}
                     onChange={(e) => setForm({ ...form, password: e.target.value })}
                     placeholder="Create a strong password"
@@ -535,6 +544,7 @@ export const RegisterPage: React.FC<{
                   <input
                     type={showConfirmPw ? 'text' : 'password'}
                     required
+                    autoComplete="new-password"
                     value={form.confirmPassword}
                     onChange={(e) => setForm({ ...form, confirmPassword: e.target.value })}
                     placeholder="Re-enter your password"
@@ -546,17 +556,7 @@ export const RegisterPage: React.FC<{
                 </div>
               </div>
 
-              <div>
-                <label className="block text-sm font-medium mb-1">Date of Birth (optional)</label>
-                <input
-                  type="date"
-                  value={form.dateOfBirth}
-                  onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                />
-              </div>
-
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-sm font-medium mb-1">Profile Picture URL (optional)</label>
                 <input
                   type="url"
@@ -565,6 +565,13 @@ export const RegisterPage: React.FC<{
                   placeholder="https://..."
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
                 />
+              </div>
+
+              <div className="sm:col-span-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-400 flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                <span>
+                  Your email address and optional mobile number are kept private and are never shown to other students.
+                </span>
               </div>
             </div>
           )}
@@ -821,15 +828,6 @@ export const RegisterPage: React.FC<{
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
                     />
                   </div>
-                  <div>
-                    <label className="block text-sm font-medium mb-1">Student ID (optional)</label>
-                    <input
-                      value={form.studentIdCard}
-                      onChange={(e) => setForm({ ...form, studentIdCard: e.target.value })}
-                      placeholder="College registration number"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                    />
-                  </div>
                 </div>
               )}
             </div>
@@ -906,23 +904,17 @@ export const RegisterPage: React.FC<{
                 <div>
                   <label className="block text-sm font-medium mb-1">{selectedCountry?.postalLabel || 'Postal / ZIP Code'} *</label>
                   <input
+                    autoComplete="postal-code"
                     value={form.postalCode}
                     onChange={(e) => setForm({ ...form, postalCode: e.target.value })}
                     placeholder={selectedCountry?.postalPlaceholder || 'Enter postal code'}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
                   />
                 </div>
-
-                <div>
-                  <label className="block text-sm font-medium mb-1">Address (optional)</label>
-                  <input
-                    value={form.address}
-                    onChange={(e) => setForm({ ...form, address: e.target.value })}
-                    placeholder="Hostel / Street / Locality"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-                  />
-                </div>
               </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                We only use general city/state and institution details to match you with campus peers — no street address is collected.
+              </p>
 
               <div className="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
@@ -996,14 +988,23 @@ export const RegisterPage: React.FC<{
                 <p className="text-slate-600 dark:text-slate-300">{form.city}, {form.state}, {form.country} — {form.postalCode}</p>
               </div>
 
-              <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 cursor-pointer">
+              <label className="flex items-start gap-2 text-sm text-slate-600 dark:text-slate-400 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={form.termsAccepted}
                   onChange={(e) => setForm({ ...form, termsAccepted: e.target.checked })}
-                  className="rounded border-slate-300 text-indigo-600"
+                  className="mt-1 rounded border-slate-300 text-indigo-600"
                 />
-                I accept the Terms and Conditions and Privacy Policy
+                <span>
+                  I accept the{' '}
+                  <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-indigo-600 dark:text-indigo-400 underline">
+                    Terms and Conditions
+                  </a>{' '}
+                  and{' '}
+                  <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-indigo-600 dark:text-indigo-400 underline">
+                    Privacy Policy
+                  </a>
+                </span>
               </label>
             </div>
           )}
@@ -1207,6 +1208,7 @@ export const ForgotPasswordPage: React.FC<{ navigate: (path: string) => void }> 
             <input
               type="email"
               required
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
@@ -1221,6 +1223,7 @@ export const ForgotPasswordPage: React.FC<{ navigate: (path: string) => void }> 
         {step === 'reset' && (
           <form onSubmit={resetPw} className="mt-4 space-y-3">
             <input
+              autoComplete="one-time-code"
               value={code}
               onChange={(e) => setCode(e.target.value)}
               placeholder="6-digit reset OTP"
@@ -1230,6 +1233,7 @@ export const ForgotPasswordPage: React.FC<{ navigate: (path: string) => void }> 
               type="password"
               required
               minLength={8}
+              autoComplete="new-password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               placeholder="New password (8+ chars)"

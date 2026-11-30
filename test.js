@@ -134,8 +134,23 @@ async function run() {
       const dashCsp = (await fetch(base + '/dashboard')).headers.get('content-security-policy') || '';
       const loginCsp = (await fetch(base + '/login')).headers.get('content-security-policy') || '';
       const settingsCsp = (await fetch(base + '/settings')).headers.get('content-security-policy') || '';
-      ok(!homeCsp.includes('unsafe-eval') && !dashCsp.includes('unsafe-eval'), 'strict CSP without unsafe-eval on / and /dashboard');
-      ok(loginCsp.includes('unsafe-eval') && settingsCsp.includes('unsafe-eval') && loginCsp.includes('https://telegram.org'), 'unsafe-eval scoped only to /login and /settings');
+      const refPolicy = homeRes.headers.get('referrer-policy') || '';
+      ok(
+        !homeCsp.includes('unsafe-eval') &&
+          !dashCsp.includes('unsafe-eval') &&
+          !loginCsp.includes('unsafe-eval') &&
+          !settingsCsp.includes('unsafe-eval') &&
+          loginCsp.includes('https://telegram.org'),
+        'strict CSP without unsafe-eval across all routes'
+      );
+      ok(refPolicy === 'strict-origin-when-cross-origin', 'Referrer-Policy set to strict-origin-when-cross-origin');
+
+      const [privRes, termsRes, aboutRes] = await Promise.all([
+        fetch(base + '/privacy'),
+        fetch(base + '/terms'),
+        fetch(base + '/about'),
+      ]);
+      ok(privRes.status === 200 && termsRes.status === 200 && aboutRes.status === 200, 'legal & about pages return 200');
 
       // 2. Auth: Register Student + Helper
       const r1 = await req('POST', '/api/auth/register', {
@@ -579,6 +594,37 @@ async function run() {
       // Prevent linking same Telegram account to another user
       const linkConflict = await req('POST', '/api/auth/telegram/link', linkPayload, helperCookie);
       ok(linkConflict.status === 409, 'duplicate Telegram link across accounts blocked');
+
+      // GET /api/auth/telegram/callback (data-auth-url flow without unsafe-eval)
+      const tgCbBad = await fetch(base + '/api/auth/telegram/callback?id=123&hash=bad', { redirect: 'manual' });
+      ok(
+        tgCbBad.status === 302 && (tgCbBad.headers.get('location') || '').includes('/login?error=telegram_auth_failed'),
+        'GET /api/auth/telegram/callback rejects invalid signature'
+      );
+      const tgCbPayload = signTg({
+        id: 777003,
+        first_name: 'Mira',
+        username: 'mira_tg',
+        auth_date: Math.floor(Date.now() / 1000),
+      });
+      const tgCbParams = new URLSearchParams(Object.entries(tgCbPayload).map(([k, v]) => [k, String(v)]));
+      const tgCbOk = await fetch(base + '/api/auth/telegram/callback?' + tgCbParams.toString(), { redirect: 'manual' });
+      ok(
+        tgCbOk.status === 302 &&
+          tgCbOk.headers.get('location') === '/dashboard' &&
+          (tgCbOk.headers.get('set-cookie') || '').includes('dc_session='),
+        'GET /api/auth/telegram/callback sets session and redirects to /dashboard'
+      );
+
+      // Exact oauth_state cookie matching rejects prefix/substring bypass
+      const oauthBadState = await fetch(base + '/api/auth/google/callback?code=x&state=abc', {
+        headers: { Cookie: 'oauth_state=abcdef' },
+        redirect: 'manual',
+      });
+      ok(
+        oauthBadState.status === 302 && (oauthBadState.headers.get('location') || '').includes('oauth_state_invalid'),
+        'OAuth callback rejects prefix-matched oauth_state cookie'
+      );
 
       // Telegram login rate limiting (20/5min)
       let tgRateLimited = false;
