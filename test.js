@@ -1,0 +1,641 @@
+// Comprehensive API & Integration Test Suite for DoubtConnect v2 (SQLite & PostgreSQL). Run: npm test
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+if (!process.env.DATABASE_URL) {
+  process.env.DATA_DIR = path.join(os.tmpdir(), 'dc-v2-test-' + Date.now());
+}
+process.env.SESSION_SECRET = 'test-secret-key-at-least-32-chars-long';
+process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_BOT_TOKEN';
+
+const { server, initApp } = require('./server');
+const { db, toPgPlaceholders } = require('./server/db');
+const { verifyTelegramAuth } = require('./server/security');
+const { setGeminiTestHandler } = require('./server/gemini');
+
+// Always mock Gemini during automated tests so no real API quota is consumed
+const defaultGeminiMock = async ({ systemInstruction }) => {
+  if (systemInstruction.includes('Smart Doubt Solver')) {
+    return {
+      text: JSON.stringify({
+        ambiguous: false,
+        clarificationQuestion: '',
+        summary: 'Binary search halves the sorted array each step.',
+        steps: ['Set low=0, high=n-1', 'Check mid'],
+        formulas: ['mid = low + (high - low) / 2'],
+        example: 'Search 12 in [2,5,8,12,16]',
+      }),
+      model: 'gemini-2.5-flash',
+      provider: 'gemini (gemini-2.5-flash)',
+    };
+  }
+  if (systemInstruction.includes('MCQ Generator')) {
+    return {
+      text: JSON.stringify({
+        questions: [
+          {
+            question: 'What is the worst-case time complexity of binary search?',
+            options: ['O(log n)', 'O(n)', 'O(n^2)', 'O(1)'],
+            correctIndex: 0,
+            explanation: 'Each comparison halves the search space.',
+            type: 'logic',
+          },
+        ],
+      }),
+      model: 'gemini-2.5-flash',
+      provider: 'gemini (gemini-2.5-flash)',
+    };
+  }
+  if (systemInstruction.includes('Study Assistant')) {
+    return {
+      text: JSON.stringify({
+        title: 'Deadlocks Summary',
+        summary: 'Deadlock occurs when processes wait cyclically.',
+        bulletPoints: ['Mutual exclusion', 'Hold and wait', 'No preemption', 'Circular wait'],
+        flashcards: [{ front: 'How to prevent circular wait?', back: 'Impose a strict lock ordering.' }],
+        revisionTopics: ['Coffman Conditions', 'Banker Algorithm'],
+      }),
+      model: 'gemini-2.5-flash',
+      provider: 'gemini (gemini-2.5-flash)',
+    };
+  }
+  return {
+    text: systemInstruction.includes('Hinglish')
+      ? 'Chalo, Binary Search ko simple Hinglish mein samajhte hain!'
+      : 'Hint: Think about how binary search halves the sorted search range.',
+    model: 'gemini-2.5-flash',
+    provider: 'gemini (gemini-2.5-flash)',
+  };
+};
+setGeminiTestHandler(defaultGeminiMock);
+
+let fail = 0;
+const ok = (cond, name) => {
+  console.log((cond ? 'PASS ' : 'FAIL ') + name);
+  if (!cond) fail++;
+};
+
+async function run() {
+  // Verify safe SQL placeholder lexer never corrupts strings/comments
+  const lexTest = toPgPlaceholders("SELECT '?' AS q, name FROM users WHERE id = ? -- ?\n AND bio != 'it''s ? ok'");
+  ok(
+    lexTest === "SELECT '?' AS q, name FROM users WHERE id = $1 -- ?\n AND bio != 'it''s ? ok'",
+    'placeholder lexer preserves strings and comments'
+  );
+
+  await initApp();
+
+  // If testing against PostgreSQL, clean test tables in safe reverse FK order before running
+  if (db.isPg) {
+    await db.run('DELETE FROM focus_sessions');
+    await db.run('DELETE FROM study_planner');
+    await db.run('DELETE FROM ai_interactions');
+    await db.run('DELETE FROM friend_challenges');
+    await db.run('DELETE FROM user_expertise');
+    await db.run('DELETE FROM badge_progress');
+    await db.run('DELETE FROM user_badges');
+    await db.run('DELETE FROM game_scores');
+    await db.run('DELETE FROM notifications');
+    await db.run('DELETE FROM messages');
+    await db.run('DELETE FROM answers');
+    await db.run('DELETE FROM doubts');
+    await db.run('DELETE FROM connections');
+    await db.run('DELETE FROM auth_tokens');
+    await db.run('DELETE FROM user_gamification');
+    await db.run('DELETE FROM user_profiles');
+    await db.run('DELETE FROM users');
+    await db.run('DELETE FROM colleges');
+  }
+
+  const srv = server.listen(0, async () => {
+    const base = 'http://localhost:' + srv.address().port;
+    const req = async (method, url, body, cookie = '') => {
+      const headers = { 'Content-Type': 'application/json' };
+      if (cookie) headers.Cookie = cookie;
+      const res = await fetch(base + url, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const setCookie = res.headers.get('set-cookie') || '';
+      const data = await res.json().catch(() => ({}));
+      return { status: res.status, data, cookie: setCookie.split(';')[0] || cookie };
+    };
+
+    try {
+      // 1. Health, Built App & Scoped CSP
+      const h = await req('GET', '/api/health');
+      ok(h.status === 200 && h.data.ok === true, 'health check');
+      const homeRes = await fetch(base + '/');
+      const html = await homeRes.text();
+      ok(html.includes('DoubtConnect'), 'serves built React app');
+      const homeCsp = homeRes.headers.get('content-security-policy') || '';
+      const dashCsp = (await fetch(base + '/dashboard')).headers.get('content-security-policy') || '';
+      const loginCsp = (await fetch(base + '/login')).headers.get('content-security-policy') || '';
+      const settingsCsp = (await fetch(base + '/settings')).headers.get('content-security-policy') || '';
+      ok(!homeCsp.includes('unsafe-eval') && !dashCsp.includes('unsafe-eval'), 'strict CSP without unsafe-eval on / and /dashboard');
+      ok(loginCsp.includes('unsafe-eval') && settingsCsp.includes('unsafe-eval') && loginCsp.includes('https://telegram.org'), 'unsafe-eval scoped only to /login and /settings');
+
+      // 2. Auth: Register Student + Helper
+      const r1 = await req('POST', '/api/auth/register', {
+        fullName: 'Riya Sharma',
+        email: 'riya@lpu.in',
+        password: 'Password123!',
+        confirmPassword: 'Password123!',
+        college: 'LPU',
+        course: 'B.Tech CSE',
+        degree: 'B.Tech',
+        academicYear: '2nd Year',
+        semester: 'Semester 3',
+        role: 'student',
+        termsAccepted: true,
+      });
+      ok(r1.status === 201 && r1.data.user.email === 'riya@lpu.in', 'student registration');
+      const stuCookie = r1.cookie;
+
+      const dup = await req('POST', '/api/auth/register', {
+        fullName: 'Riya Clone',
+        email: 'riya@lpu.in',
+        password: 'Password123!',
+        confirmPassword: 'Password123!',
+        college: 'LPU',
+        course: 'B.Tech CSE',
+        degree: 'B.Tech',
+        academicYear: '2nd Year',
+        semester: 'Semester 3',
+        role: 'student',
+        termsAccepted: true,
+      });
+      ok(dup.status === 409, 'duplicate email rejected');
+
+      const rawUser = await db.get('SELECT password_hash FROM users WHERE email = ?', ['riya@lpu.in']);
+      ok(rawUser && rawUser.password_hash.includes(':') && !rawUser.password_hash.includes('Password123!'), 'password hashed securely');
+
+      const badLogin = await req('POST', '/api/auth/login', { email: 'riya@lpu.in', password: 'wrong' });
+      ok(badLogin.status === 401, 'wrong password rejected');
+      const goodLogin = await req('POST', '/api/auth/login', { email: 'riya@lpu.in', password: 'Password123!' });
+      ok(goodLogin.status === 200 && goodLogin.data.user.id === r1.data.user.id, 'valid login succeeds');
+
+      const fp = await req('POST', '/api/auth/forgot-password', { email: 'nobody@nowhere.edu' });
+      ok(fp.status === 200 && fp.data.ok === true, 'forgot password never leaks email existence');
+
+      const tgPayload = { id: 999111, first_name: 'TgTest', auth_date: Math.floor(Date.now() / 1000) };
+      const checkStr = Object.keys(tgPayload).sort().map((k) => `${k}=${tgPayload[k]}`).join('\n');
+      const secret = crypto.createHash('sha256').update(process.env.TELEGRAM_BOT_TOKEN).digest();
+      tgPayload.hash = crypto.createHmac('sha256', secret).update(checkStr).digest('hex');
+      ok(verifyTelegramAuth(tgPayload, process.env.TELEGRAM_BOT_TOKEN) === true, 'valid Telegram HMAC accepted');
+      ok(verifyTelegramAuth({ ...tgPayload, hash: '00'.repeat(32) }, process.env.TELEGRAM_BOT_TOKEN) === false, 'forged Telegram HMAC rejected');
+
+      const r2 = await req('POST', '/api/auth/register', {
+        fullName: 'Aarav Mehta',
+        email: 'aarav@lpu.in',
+        password: 'Password123!',
+        confirmPassword: 'Password123!',
+        college: 'LPU',
+        course: 'B.Tech CSE',
+        degree: 'B.Tech',
+        academicYear: '3rd Year',
+        semester: 'Semester 5',
+        role: 'helper',
+        termsAccepted: true,
+      });
+      const helperCookie = r2.cookie;
+      const helperId = r2.data.user.id;
+      await req('PUT', '/api/community/profile', { skills: ['Binary Search', 'Recursion'], langs: ['C++'] }, helperCookie);
+
+      // 3. College Community & Privacy
+      const mates = await req('GET', '/api/community/mates?college=LPU', null, stuCookie);
+      ok(mates.status === 200 && mates.data.mates.some((m) => m.id === helperId), 'college mates discovery works');
+      ok(!('email' in mates.data.mates[0]), 'student emails never exposed publicly');
+
+      const connReq = await req('POST', '/api/community/connections/request', { receiverId: helperId }, stuCookie);
+      ok(connReq.status === 201, 'connection request sent');
+      const connAcc = await req('POST', `/api/community/connections/${connReq.data.id}/respond`, { accept: true }, helperCookie);
+      ok(connAcc.status === 200 && connAcc.data.status === 'accepted', 'connection request accepted');
+
+      // 4. Brain Gym & Automatic Badge Unlock
+      const gm = await req('POST', '/api/games/submit', {
+        gameSlug: 'quick-maths',
+        category: 'Mathematics',
+        difficulty: 'beginner',
+        score: 150,
+        accuracy: 100,
+        durationSec: 30,
+      }, stuCookie);
+      ok(gm.status === 201 && gm.data.xpAwarded > 0, 'Brain Gym score awards XP');
+      ok(gm.data.newlyUnlocked.some((b) => b.slug === 'knowledge-explorer'), 'auto-unlocked Knowledge Explorer badge');
+
+      // 5. DoubtConnect Full Lifecycle (with attachment upload)
+      const fd = new FormData();
+      fd.append('subject', 'Data Structures & Algorithms');
+      fd.append('topic', 'Binary Search');
+      fd.append('title', 'Why does binary search loop forever?');
+      fd.append('body', 'My while(low < high) loop never terminates when target is missing.');
+      fd.append('language', 'C++');
+      fd.append('isAnonymous', 'true');
+      fd.append('attachment', new Blob(['int mid = low + (high - low) / 2;'], { type: 'text/plain' }), 'snippet.txt');
+
+      const dbtRes = await fetch(base + '/api/doubts', { method: 'POST', headers: { Cookie: stuCookie }, body: fd });
+      const dbt = { status: dbtRes.status, data: await dbtRes.json() };
+      ok(dbt.status === 201 && dbt.data.doubt.status === 'Matching' && dbt.data.doubt.attachment_name === 'snippet.txt', 'doubt posted with attachment');
+      const doubtId = dbt.data.doubt.id;
+
+      const helpersRes = await req('GET', `/api/doubts/${doubtId}/helpers`, null, stuCookie);
+      ok(helpersRes.data.helpers.some((x) => x.id === helperId), 'ranked helper matched');
+
+      await req('POST', `/api/doubts/${doubtId}/request`, { helperId }, stuCookie);
+      await req('POST', `/api/doubts/${doubtId}/respond`, { accept: true }, helperCookie);
+      const msgRes = await req('POST', `/api/doubts/${doubtId}/messages`, { content: 'Use low <= high and mid - 1.' }, helperCookie);
+      ok(msgRes.status === 201, 'doubt chat message sent');
+
+      const resDoubt = await req('POST', `/api/doubts/${doubtId}/resolve`, {}, stuCookie);
+      ok(resDoubt.status === 200 && resDoubt.data.unlocked.some((b) => b.slug === 'instant-helper'), 'resolve awards helper Instant Helper badge');
+
+      const rate1 = await req('POST', `/api/doubts/${doubtId}/rate`, { rating: 5, feedback: 'Crystal clear!' }, stuCookie);
+      ok(rate1.status === 201, 'rating submitted');
+      const rate2 = await req('POST', `/api/doubts/${doubtId}/rate`, { rating: 5 }, stuCookie);
+      ok(rate2.status === 409, 'duplicate rating blocked');
+
+      // 6. AI Study Buddy
+      const ai = await req('POST', '/api/ai/buddy', {
+        mode: 'hint',
+        subject: 'Data Structures & Algorithms',
+        topic: 'Binary Search',
+        prompt: 'How do I update low and high?',
+      }, stuCookie);
+      ok(ai.status === 200 && ai.data.response.length > 10, 'AI Study Buddy hint works');
+
+      // 7. Leaderboards, Student of Week, Championship, Notifications & Logout
+      const lb = await req('GET', '/api/gamification/leaderboards?type=global', null, stuCookie);
+      ok(lb.status === 200 && lb.data.entries.length >= 2, 'global leaderboard works');
+      const sotw = await req('GET', '/api/gamification/student-of-week', null, stuCookie);
+      ok(sotw.status === 200 && sotw.data.awards.length === 6, 'student of week works');
+      const champ = await req('GET', '/api/gamification/championship', null, stuCookie);
+      ok(champ.status === 200 && champ.data.colleges.some((c) => c.name === 'LPU' && c.total_points > 0), 'inter-college championship tracks points');
+
+      const notifs = await req('GET', '/api/learning/notifications', null, helperCookie);
+      ok(notifs.status === 200 && notifs.data.notifications.length > 0, 'notifications persisted');
+
+      const out = await req('POST', '/api/auth/logout', {}, stuCookie);
+      ok(out.status === 200 && out.data.ok === true, 'logout succeeds');
+
+      // 8. OTP Security: Cooldown, Concurrent Requests, Expiry, Latest-Only, 5/hr Limit, 5 Attempts Limit
+      const { hashToken } = require('./server/security');
+      // 8a. 60s cooldown on resend-verification right after registration
+      const resendCool = await req('POST', '/api/auth/resend-verification', {}, stuCookie);
+      ok(resendCool.status === 429 && resendCool.data.retryAfter > 0, '60s OTP resend cooldown enforced');
+
+      // 8b. Concurrent forgot-password requests (race condition protection: only 1 succeeds, rest 429)
+      const concurrent = await Promise.all(
+        [1, 2, 3, 4, 5].map(() => req('POST', '/api/auth/forgot-password', { email: 'riya@lpu.in' }))
+      );
+      const okCount = concurrent.filter((r) => r.status === 200).length;
+      const blockedCount = concurrent.filter((r) => r.status === 429).length;
+      ok(okCount === 1 && blockedCount === 4, 'concurrent OTP requests serialized (1 allowed, 4 blocked)');
+
+      // 8c. Only latest OTP valid & 5-minute expiry check
+      const now = Date.now();
+      await db.run('DELETE FROM auth_tokens WHERE email = ?', ['riya@lpu.in']);
+      await db.run(
+        `INSERT INTO auth_tokens (id, user_id, email, type, token_hash, code_hash, attempts, expires_at, created_at)
+         VALUES (?, ?, ?, 'verify_email', ?, ?, 0, ?, ?)`,
+        ['tok_old', r1.data.user.id, 'riya@lpu.in', hashToken('t_old'), hashToken('111111'), now + 300000, now - 70000]
+      );
+      const resendOk = await req('POST', '/api/auth/resend-verification', {}, stuCookie);
+      ok(resendOk.status === 200, 'resend succeeds after 60s cooldown');
+      const oldTry = await req('POST', '/api/auth/verify-email', { email: 'riya@lpu.in', code: '111111' });
+      ok(oldTry.status === 400, 'previous OTP invalidated when new OTP issued');
+
+      // 8d. 5 incorrect OTP verification attempts lock out the OTP
+      await db.run('UPDATE auth_tokens SET attempts = 0 WHERE email = ? AND used_at IS NULL', ['riya@lpu.in']);
+      let fifthStatus = 0;
+      for (let i = 1; i <= 5; i++) {
+        const bad = await req('POST', '/api/auth/verify-email', { email: 'riya@lpu.in', code: '000000' });
+        if (i === 5) fifthStatus = bad.status;
+      }
+      ok(fifthStatus === 429, '5th incorrect OTP attempt locks out OTP with 429');
+
+      // 8e. Expired OTP (> 5 min) rejected
+      await db.run(
+        `INSERT INTO auth_tokens (id, user_id, email, type, token_hash, code_hash, attempts, expires_at, created_at)
+         VALUES (?, ?, ?, 'verify_email', ?, ?, 0, ?, ?)`,
+        ['tok_exp', r1.data.user.id, 'riya@lpu.in', hashToken('t_exp'), hashToken('222222'), now - 1000, now - 301000]
+      );
+      const expTry = await req('POST', '/api/auth/verify-email', { email: 'riya@lpu.in', code: '222222' });
+      ok(expTry.status === 400, 'expired OTP rejected');
+
+      // 8f. Hourly limit (5 per hour) enforced
+      await db.run('DELETE FROM auth_tokens WHERE email = ?', ['riya@lpu.in']);
+      for (let i = 0; i < 5; i++) {
+        await db.run(
+          `INSERT INTO auth_tokens (id, user_id, email, type, token_hash, code_hash, attempts, expires_at, created_at)
+           VALUES (?, ?, ?, 'verify_email', ?, ?, 0, ?, ?)`,
+          [`tok_hr_${i}`, r1.data.user.id, 'riya@lpu.in', hashToken(`th_${i}`), hashToken('333333'), now + 100000, now - (i + 2) * 70000]
+        );
+      }
+      const hrLimit = await req('POST', '/api/auth/resend-verification', {}, stuCookie);
+      ok(hrLimit.status === 429 && hrLimit.data.error.includes('5 requests per hour'), '5 per hour OTP limit enforced');
+
+      // 9. Comprehensive Student Onboarding Tests
+      // 9a. Invalid Indian PIN rejected
+      const badPin = await req('POST', '/api/auth/register', {
+        fullName: 'Pin Test',
+        username: 'pintest_1',
+        email: 'pintest@school.edu',
+        password: 'Password123!',
+        confirmPassword: 'Password123!',
+        educationLevel: 'School Student',
+        schoolName: 'Delhi Public School',
+        academicYear: 'Class 12',
+        country: 'India',
+        state: 'Delhi',
+        city: 'New Delhi',
+        postalCode: '1234',
+        termsAccepted: true,
+      });
+      ok(badPin.status === 400 && badPin.data.error.includes('6 digits'), 'Indian 6-digit PIN validation rejects invalid PIN');
+
+      // 9b. School student registration succeeds + creates unverified institution suggestion
+      const schoolRes = await req('POST', '/api/auth/register', {
+        fullName: 'Ananya Verma',
+        username: 'ananya_v12',
+        email: 'ananya@school.edu',
+        mobileCountryCode: '+91',
+        mobileNumber: '9876543210',
+        password: 'Password123!',
+        confirmPassword: 'Password123!',
+        educationLevel: 'School Student',
+        schoolName: 'Delhi Public School',
+        academicYear: 'Class 12',
+        streamBranch: 'Science',
+        country: 'India',
+        state: 'Delhi',
+        city: 'New Delhi',
+        district: 'South Delhi',
+        postalCode: '110003',
+        preferredLanguage: 'English',
+        skills: ['Mathematics', 'Physics'],
+        interests: ['JEE Prep'],
+        bio: 'Class 12 student',
+        termsAccepted: true,
+      });
+      ok(schoolRes.status === 201 && schoolRes.data.user.email === 'ananya@school.edu', 'school student registration succeeds');
+      const schoolCookie = schoolRes.cookie;
+      const schoolMe = await req('GET', '/api/auth/me', null, schoolCookie);
+      ok(
+        schoolMe.data.profile.education_level === 'School Student' &&
+          schoolMe.data.profile.postal_code === '110003' &&
+          schoolMe.data.profile.preferred_language === 'English',
+        'school profile & location persisted'
+      );
+
+      // Verify suggested institution is unverified (verified === 0)
+      const instSearch = await req('GET', '/api/community/institutions?q=Delhi+Public+School&country=India');
+      ok(
+        instSearch.status === 200 &&
+          instSearch.data.institutions.length === 1 &&
+          instSearch.data.institutions[0].verified === 0,
+        'suggested institution stored as unverified'
+      );
+      const dpsId = instSearch.data.institutions[0].id;
+
+      // 9c. Duplicate username rejected (409)
+      const dupUser = await req('POST', '/api/auth/register', {
+        fullName: 'Another Ananya',
+        username: 'ANANYA_V12',
+        email: 'ananya2@school.edu',
+        password: 'Password123!',
+        confirmPassword: 'Password123!',
+        educationLevel: 'School Student',
+        schoolName: 'Delhi Public School',
+        academicYear: 'Class 11',
+        termsAccepted: true,
+      });
+      ok(dupUser.status === 409, 'duplicate username rejected');
+
+      // 9d. Existing institution selection + international postal code (US ZIP)
+      const uniRes = await req('POST', '/api/auth/register', {
+        fullName: 'Liam Carter',
+        username: 'liam_c',
+        email: 'liam@stanford.edu',
+        mobileCountryCode: '+1',
+        mobileNumber: '4155550199',
+        password: 'Password123!',
+        confirmPassword: 'Password123!',
+        educationLevel: 'University Student',
+        institutionId: dpsId,
+        university: 'Stanford University',
+        course: 'B.S. Computer Science',
+        academicYear: '3rd Year',
+        country: 'United States',
+        state: 'California',
+        city: 'Stanford',
+        postalCode: '94305',
+        termsAccepted: true,
+      });
+      ok(uniRes.status === 201, 'university student with international ZIP code succeeds');
+
+      // 9e. Missing required conditional field rejected
+      const missingEdu = await req('POST', '/api/auth/register', {
+        fullName: 'Missing Edu',
+        username: 'missing_edu',
+        email: 'missing@college.edu',
+        password: 'Password123!',
+        confirmPassword: 'Password123!',
+        educationLevel: 'College Student',
+        college: '',
+        course: '',
+        termsAccepted: true,
+      });
+      ok(missingEdu.status === 400, 'missing required educational fields rejected');
+
+      // 10. Advanced Student Search, College Autocomplete, Privacy & Seeder Idempotency
+      const { seedInstitutions } = require('./scripts/seed-institutions');
+      const seed1 = await seedInstitutions(30);
+      const seed2 = await seedInstitutions(30);
+      ok(seed1.inserted > 0 && seed2.inserted === 0, 'institution seed script is idempotent');
+
+      // Autocomplete returns verified seeded institutions with partial match
+      const autoRes = await req('GET', '/api/community/institutions?q=Acharya&country=India');
+      ok(
+        autoRes.status === 200 &&
+          autoRes.data.institutions.some((i) => i.name.includes('Acharya') && i.verified === 1),
+        'college autocomplete returns verified partial matches'
+      );
+
+      // Duplicate institution suggestion prevented
+      const sug1 = await req('POST', '/api/community/institutions/suggest', {
+        name: 'Custom Test Academy',
+        city: 'Pune',
+        state: 'Maharashtra',
+        country: 'India',
+        category: 'college',
+      });
+      const sug2 = await req('POST', '/api/community/institutions/suggest', {
+        name: 'custom   test academy',
+        city: 'Pune',
+        state: 'Maharashtra',
+        country: 'India',
+        category: 'college',
+      });
+      ok(sug1.status === 201 && sug1.data.institution.verified === 0 && sug2.data.duplicate === true, 'duplicate institution suggestion prevented and kept unverified');
+
+      // Search by full name, username, @username, partial college, country/state, empty, pagination
+      const byName = await req('GET', '/api/community/mates?q=Ananya', null, stuCookie);
+      ok(byName.status === 200 && byName.data.mates.some((m) => m.username === 'ananya_v12'), 'search by full name');
+
+      const byUn = await req('GET', '/api/community/mates?q=ananya_v12', null, stuCookie);
+      ok(byUn.status === 200 && byUn.data.mates.some((m) => m.username === 'ananya_v12'), 'search by username');
+
+      const byAtUn = await req('GET', '/api/community/mates?q=@ananya_v12', null, stuCookie);
+      ok(byAtUn.status === 200 && byAtUn.data.mates.some((m) => m.username === 'ananya_v12'), 'search by @username');
+
+      const byCol = await req('GET', '/api/community/mates?college=Delhi+Public', null, stuCookie);
+      ok(byCol.status === 200 && byCol.data.mates.some((m) => m.username === 'ananya_v12'), 'partial college filter');
+
+      const byLoc = await req('GET', '/api/community/mates?country=India&state=Delhi', null, stuCookie);
+      ok(byLoc.status === 200 && byLoc.data.mates.some((m) => m.username === 'ananya_v12'), 'country & state filter');
+
+      const emptyRes = await req('GET', '/api/community/mates?q=ZzzNonExistentStudent999', null, stuCookie);
+      ok(emptyRes.status === 200 && emptyRes.data.total === 0 && emptyRes.data.mates.length === 0, 'empty search results');
+
+      const page1 = await req('GET', '/api/community/mates?page=1&limit=1', null, stuCookie);
+      const page2 = await req('GET', '/api/community/mates?page=2&limit=1', null, stuCookie);
+      ok(
+        page1.data.mates.length === 1 &&
+          page2.data.mates.length === 1 &&
+          page1.data.mates[0].id !== page2.data.mates[0].id,
+        'student discovery pagination works'
+      );
+
+      // Privacy: showInSearch=false hides student
+      await req('PUT', '/api/community/profile', { privacy: { showInSearch: false, allowRequests: false, showOnline: false, publicProfile: false } }, schoolCookie);
+      const hiddenCheck = await req('GET', '/api/community/mates?q=@ananya_v12', null, stuCookie);
+      ok(hiddenCheck.data.total === 0, 'privacy showInSearch=false hides student');
+
+      // 11. Telegram Login, Profile Sync, Account Linking Security & Rate Limiting
+      const signTg = (obj) => {
+        const p = { ...obj };
+        const str = Object.keys(p)
+          .filter((k) => p[k] !== undefined && p[k] !== null && p[k] !== '')
+          .sort()
+          .map((k) => `${k}=${p[k]}`)
+          .join('\n');
+        const sec = crypto.createHash('sha256').update(process.env.TELEGRAM_BOT_TOKEN).digest();
+        p.hash = crypto.createHmac('sha256', sec).update(str).digest('hex');
+        return p;
+      };
+
+      // Reject missing/invalid ID and expired payload
+      ok(verifyTelegramAuth(signTg({ first_name: 'NoId', auth_date: Math.floor(Date.now() / 1000) }), process.env.TELEGRAM_BOT_TOKEN) === false, 'Telegram rejects missing ID');
+      ok(verifyTelegramAuth(signTg({ id: 0, auth_date: Math.floor(Date.now() / 1000) }), process.env.TELEGRAM_BOT_TOKEN) === false, 'Telegram rejects non-positive ID');
+      ok(verifyTelegramAuth(signTg({ id: 555111, auth_date: Math.floor(Date.now() / 1000) - 90000 }), process.env.TELEGRAM_BOT_TOKEN) === false, 'Telegram rejects expired auth_date');
+
+      // New Telegram user login
+      const tgNewPayload = signTg({
+        id: 777001,
+        first_name: 'Kabir',
+        last_name: 'Singh',
+        username: 'kabir_tg',
+        photo_url: 'https://t.me/i/userpic/1.jpg',
+        auth_date: Math.floor(Date.now() / 1000),
+      });
+      const tgNew = await req('POST', '/api/auth/telegram', tgNewPayload);
+      ok(
+        tgNew.status === 200 &&
+          tgNew.data.isNewUser === true &&
+          tgNew.data.needsOnboarding === true &&
+          tgNew.data.user.username === 'kabir_tg' &&
+          tgNew.data.user.avatar_url === 'https://t.me/i/userpic/1.jpg',
+        'new Telegram user created with username, avatar & onboarding flag'
+      );
+
+      // Returning Telegram user updates avatar & preserves existing user ID
+      const tgRetPayload = signTg({
+        id: 777001,
+        first_name: 'Kabir',
+        username: 'kabir_tg',
+        photo_url: 'https://t.me/i/userpic/2.jpg',
+        auth_date: Math.floor(Date.now() / 1000),
+      });
+      const tgRet = await req('POST', '/api/auth/telegram', tgRetPayload);
+      ok(
+        tgRet.status === 200 &&
+          tgRet.data.isNewUser === false &&
+          tgRet.data.user.id === tgNew.data.user.id &&
+          tgRet.data.user.avatar_url === 'https://t.me/i/userpic/2.jpg',
+        'returning Telegram login preserves user and updates avatar'
+      );
+
+      // Account linking security
+      const linkUnauth = await req('POST', '/api/auth/telegram/link', signTg({ id: 777002, first_name: 'X', auth_date: Math.floor(Date.now() / 1000) }));
+      ok(linkUnauth.status === 401, 'unauthenticated Telegram link rejected');
+
+      const linkPayload = signTg({ id: 777002, first_name: 'RiyaTG', auth_date: Math.floor(Date.now() / 1000) });
+      const linkOk = await req('POST', '/api/auth/telegram/link', linkPayload, stuCookie);
+      ok(linkOk.status === 200 && linkOk.data.user.telegram_id === '777002', 'authenticated user links Telegram account');
+
+      // Prevent linking same Telegram account to another user
+      const linkConflict = await req('POST', '/api/auth/telegram/link', linkPayload, helperCookie);
+      ok(linkConflict.status === 409, 'duplicate Telegram link across accounts blocked');
+
+      // Telegram login rate limiting (20/5min)
+      let tgRateLimited = false;
+      for (let i = 0; i < 22; i++) {
+        const res = await req('POST', '/api/auth/telegram', { id: 123, hash: '00'.repeat(32), auth_date: Math.floor(Date.now() / 1000) });
+        if (res.status === 429) {
+          tgRateLimited = true;
+          break;
+        }
+      }
+      ok(tgRateLimited, 'Telegram login rate limiting enforced');
+
+      // 12. Google Gemini AI Integration Tests (Mocked, zero quota consumed)
+      // Unauthenticated AI requests rejected (401)
+      const aiUnauth = await req('POST', '/api/ai/solve', { question: 'What is binary search?' });
+      ok(aiUnauth.status === 401, 'unauthenticated AI endpoint rejected');
+
+      // Validation check (400)
+      const aiBad = await req('POST', '/api/ai/mcq', { topic: '', material: '' }, stuCookie);
+      ok(aiBad.status === 400, 'AI MCQ validation rejects empty input');
+
+      const aiHinglish = await req(
+        'POST',
+        '/api/ai/buddy',
+        { mode: 'concept', subject: 'DSA', topic: 'Binary Search', language: 'Hinglish', prompt: 'Binary search kaise kaam karta hai?' },
+        stuCookie
+      );
+      ok(aiHinglish.status === 200 && aiHinglish.data.response.includes('Hinglish') && aiHinglish.data.provider.includes('gemini'), 'Gemini Study Buddy Hinglish works');
+
+      const aiSolve = await req('POST', '/api/ai/solve', { question: 'Explain binary search midpoint formula', subject: 'DSA', topic: 'Binary Search' }, stuCookie);
+      ok(aiSolve.status === 200 && Array.isArray(aiSolve.data.steps) && aiSolve.data.formulas.length === 1, 'Gemini Smart Doubt Solver returns structured steps & formulas');
+
+      const aiMcq = await req('POST', '/api/ai/mcq', { topic: 'Binary Search', difficulty: 'intermediate' }, stuCookie);
+      ok(aiMcq.status === 200 && aiMcq.data.questions.length === 1 && aiMcq.data.questions[0].options.length === 4, 'Gemini MCQ Generator returns 4-option MCQs');
+
+      const aiAssist = await req('POST', '/api/ai/study-assistant', { action: 'flashcards', topic: 'Deadlocks' }, stuCookie);
+      ok(aiAssist.status === 200 && aiAssist.data.flashcards.length === 1, 'Gemini Study Assistant returns flashcards');
+
+      // Per-user AI rate limit (15/min) on helperCookie
+      let aiRateLimited = false;
+      for (let i = 0; i < 17; i++) {
+        const r = await req('POST', '/api/ai/buddy', { mode: 'hint', prompt: 'Quick question ' + i }, helperCookie);
+        if (r.status === 429) {
+          aiRateLimited = true;
+          break;
+        }
+      }
+      ok(aiRateLimited, 'AI endpoint per-user rate limit enforced');
+    } catch (e) {
+      console.error('TEST ERROR:', e);
+      fail++;
+    } finally {
+      srv.close();
+      await db.close();
+      process.exit(fail ? 1 : 0);
+    }
+  });
+}
+
+run();

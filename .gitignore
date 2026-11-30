@@ -1,0 +1,16 @@
+node_modules/
+client/node_modules/
+client/dist/
+
+.env
+.env.*
+!.env.example
+
+data/*.tmp
+data/*.db*
+data/backups/
+data/uploads/
+data/*.json
+!data/seed-indian-colleges.json
+
+*.tsbuildinfo

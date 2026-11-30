@@ -1,0 +1,28 @@
+{
+  "name": "doubtconnect",
+  "version": "1.0.0",
+  "description": "DoubtConnect: peer doubt resolution platform (INT335 Design Thinking project)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build": "npm --prefix client install && npm --prefix client run build",
+    "test": "node test.js",
+    "test:e2e": "node tests/e2e.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "@google/genai": "^3.6.1",
+    "dotenv": "^18.0.10",
+    "express": "^4.19.2",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.6.1",
+    "pg": "^8.23.1",
+    "ws": "^8.23.1"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "jsdom": "^24.0.0"
+  }
+}
