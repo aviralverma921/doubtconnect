@@ -55,7 +55,15 @@ app.use('/api', (req, res, next) => {
 app.use(express.json({ limit: '2mb' }));
 app.use(attachUser);
 
-app.get('/api/health', (_req, res) => res.json({ ok: true }));
+app.get('/api/health', async (_req, res) => {
+  try {
+    await db.get('SELECT 1 AS ok');
+    res.json({ ok: true, database: db.isPg ? 'postgresql' : 'sqlite' });
+  } catch (err) {
+    console.error('Health check database error:', err?.message || 'Unknown error');
+    res.status(503).json({ ok: false, error: 'Database connectivity check failed' });
+  }
+});
 
 const resendTestHits = new Map();
 app.post('/api/debug/test-resend', async (req, res) => {
@@ -118,6 +126,23 @@ app.use('/api/ai', aiRoutes);
 app.use('/api/learning', learningRoutes);
 
 app.use('/uploads', express.static(UPLOAD_DIR));
+app.get('/uploads/:filename', async (req, res) => {
+  const filename = path.basename(String(req.params.filename || ''));
+  if (!filename) return res.status(404).end();
+  try {
+    const row = await db.get(
+      'SELECT attachment_data, attachment_mime, attachment_name FROM doubts WHERE attachment_url = ?',
+      [`/uploads/${filename}`]
+    );
+    if (!row || !row.attachment_data) return res.status(404).json({ error: 'Attachment not found' });
+    const buf = Buffer.from(row.attachment_data, 'base64');
+    res.setHeader('Content-Type', row.attachment_mime || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buf);
+  } catch {
+    res.status(404).end();
+  }
+});
 
 const clientDist = path.join(__dirname, 'client', 'dist');
 if (fs.existsSync(clientDist)) {

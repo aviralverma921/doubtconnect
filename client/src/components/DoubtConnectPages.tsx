@@ -161,7 +161,7 @@ export const DoubtsListAndDetailPage: React.FC<{
 }> = ({ user, selectedDoubtId, onSelectDoubt, onBadgesUnlocked, lastWsMessage }) => {
   const [doubts, setDoubts] = useState<any[]>([]);
   const [q, setQ] = useState('');
-  const [mineOnly, setMineOnly] = useState(false);
+  const [viewMode, setViewMode] = useState<'active' | 'mine' | 'history'>('active');
   const [detail, setDetail] = useState<any>(null);
   const [answers, setAnswers] = useState<any[]>([]);
   const [helpers, setHelpers] = useState<any[]>([]);
@@ -182,7 +182,11 @@ export const DoubtsListAndDetailPage: React.FC<{
   const [reportDetails, setReportDetails] = useState('');
 
   const loadList = async () => {
-    const qs = new URLSearchParams({ ...(q ? { q } : {}), ...(mineOnly ? { mine: '1' } : {}) }).toString();
+    const qs = new URLSearchParams({
+      ...(q ? { q } : {}),
+      ...(viewMode === 'mine' ? { mine: '1' } : {}),
+      ...(viewMode === 'history' ? { history: '1' } : {}),
+    }).toString();
     const res = await apiFetch<{ doubts: any[] }>(`/api/doubts?${qs}`);
     setDoubts(res.doubts);
   };
@@ -203,7 +207,7 @@ export const DoubtsListAndDetailPage: React.FC<{
 
   useEffect(() => {
     loadList();
-  }, [mineOnly]);
+  }, [viewMode]);
 
   useEffect(() => {
     if (selectedDoubtId) loadDetail(selectedDoubtId);
@@ -228,9 +232,26 @@ export const DoubtsListAndDetailPage: React.FC<{
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
-              {detail.status}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400">
+                {detail.status}
+              </span>
+              {isAuthor && detail.status !== 'Resolved' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await apiFetch<any>(`/api/doubts/${detail.id}/resolve`, { method: 'POST' });
+                    if (res.unlocked?.length) onBadgesUnlocked(res.unlocked);
+                    await loadDetail(detail.id);
+                    await loadList();
+                    setActionMsg('Doubt marked as Resolved and moved to your Resolved History.');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Mark as Clear / Resolved
+                </button>
+              )}
+            </div>
             <span className="text-xs text-slate-500">Posted by {detail.author_name}</span>
           </div>
           <h1 className="text-2xl font-bold">{detail.title}</h1>
@@ -764,12 +785,26 @@ export const DoubtsListAndDetailPage: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Doubts & Peer Helpers</h1>
-          <p className="text-sm text-slate-500">Browse community doubts, answer any question to earn XP, or track your own questions.</p>
+          <p className="text-sm text-slate-500">Browse active doubts, answer any question to earn XP, or review your resolved history.</p>
         </div>
-        <label className="flex items-center gap-2 text-sm cursor-pointer">
-          <input type="checkbox" checked={mineOnly} onChange={(e) => setMineOnly(e.target.checked)} className="rounded text-indigo-600" />
-          My Doubts Only
-        </label>
+        <div className="flex gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+          {[
+            ['active', 'Active Doubts'],
+            ['mine', 'My Doubts'],
+            ['history', 'Resolved History'],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setViewMode(id as any)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                viewMode === id ? 'bg-white dark:bg-slate-900 shadow-sm text-indigo-600' : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="flex gap-2">

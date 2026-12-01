@@ -12,7 +12,14 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const DB_PATH = path.join(DATA_DIR, 'doubtconnect.db');
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
+const IS_PROD = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
 const isPg = Boolean(DATABASE_URL);
+
+if (IS_PROD && !isPg) {
+  throw new Error(
+    'FATAL: DATABASE_URL environment variable is required in production. Refusing to fall back to ephemeral SQLite.'
+  );
+}
 
 /**
  * State-machine SQL lexer that converts unquoted `?` positional placeholders
@@ -233,6 +240,8 @@ const SCHEMA_STATEMENTS = (pgMode) => {
       is_anonymous ${BOOL_INT} DEFAULT 0,
       attachment_url TEXT DEFAULT '',
       attachment_name TEXT DEFAULT '',
+      attachment_data TEXT DEFAULT '',
+      attachment_mime TEXT DEFAULT '',
       status TEXT NOT NULL DEFAULT 'Matching',
       helper_id TEXT REFERENCES users(id),
       declined_json TEXT DEFAULT '[]',
@@ -453,9 +462,18 @@ let pool = null;
 let sqliteDb = null;
 
 if (isPg) {
+  const needsSsl =
+    process.env.PG_SSL === 'true' ||
+    (process.env.PG_SSL !== 'false' && (IS_PROD || /render\.com|sslmode=require/i.test(DATABASE_URL)));
   pool = new Pool({
     connectionString: DATABASE_URL,
-    ssl: process.env.PG_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
+    ssl: needsSsl ? { rejectUnauthorized: false } : undefined,
+    max: 10,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+  });
+  pool.on('error', (err) => {
+    console.error('Unexpected PostgreSQL pool error:', err?.message || 'Unknown error');
   });
 } else {
   const { DatabaseSync } = require('node:sqlite');
@@ -515,6 +533,8 @@ const db = {
       ['answers', 'helpful_reward_given', `${isPg ? 'INTEGER' : 'INTEGER'} NOT NULL DEFAULT 0`],
       ['answers', 'updated_at', isPg ? 'BIGINT' : 'INTEGER'],
       ['user_gamification', 'longest_streak', 'INTEGER NOT NULL DEFAULT 0'],
+      ['doubts', 'attachment_data', "TEXT DEFAULT ''"],
+      ['doubts', 'attachment_mime', "TEXT DEFAULT ''"],
     ];
 
     if (isPg) {

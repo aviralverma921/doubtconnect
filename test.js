@@ -89,6 +89,12 @@ async function run() {
 
   // If testing against PostgreSQL, clean test tables in safe reverse FK order before running
   if (db.isPg) {
+    await db.run('DELETE FROM contribution_streaks');
+    await db.run('DELETE FROM content_reports');
+    await db.run('DELETE FROM xp_transactions');
+    await db.run('DELETE FROM answer_comments');
+    await db.run('DELETE FROM answer_votes');
+    await db.run('DELETE FROM answer_ratings');
     await db.run('DELETE FROM focus_sessions');
     await db.run('DELETE FROM study_planner');
     await db.run('DELETE FROM ai_interactions');
@@ -127,7 +133,7 @@ async function run() {
     try {
       // 1. Health, Built App & Scoped CSP
       const h = await req('GET', '/api/health');
-      ok(h.status === 200 && h.data.ok === true, 'health check');
+      ok(h.status === 200 && h.data.ok === true && ['postgresql', 'sqlite'].includes(h.data.database), 'health check verifies database connectivity safely');
       const homeRes = await fetch(base + '/');
       const html = await homeRes.text();
       ok(html.includes('DoubtConnect'), 'serves built React app');
@@ -977,6 +983,75 @@ async function run() {
           wkLb.status === 200 &&
           wkLb.data.entries.some((e) => e.id === helperId && e.rank_score > 0),
         'XP history, profile contribution stats, and weekly leaderboard calculate from real DB records'
+      );
+
+      // 15. Persistence, Active Feed vs Resolved History, Attachment Survival & Production Guard
+      const { execFileSync } = require('node:child_process');
+      let prodGuardBlocked = false;
+      try {
+        execFileSync(process.execPath, ['-e', "require('./server/db')"], {
+          env: { ...process.env, NODE_ENV: 'production', DATABASE_URL: '' },
+          stdio: 'pipe',
+        });
+      } catch {
+        prodGuardBlocked = true;
+      }
+      ok(prodGuardBlocked, 'production mode refuses to fall back to ephemeral SQLite without DATABASE_URL');
+
+      // Active feed vs Resolved History & Owner-only resolution
+      const activeDoubt = await req(
+        'POST',
+        '/api/doubts',
+        { subject: 'Computer Networks', topic: 'TCP', title: 'Why does TCP use 3-way handshake?', body: 'Need clarity on SYN, SYN-ACK, and ACK sequence numbers.' },
+        stuCookie
+      );
+      const actId = activeDoubt.data.doubt.id;
+      await req('POST', `/api/doubts/${actId}/answers`, { content: 'Both sides synchronize initial sequence numbers reliably with 3 packets.' }, helperCookie);
+
+      const feedBeforeResolve = await req('GET', '/api/doubts', null, helperCookie);
+      ok(feedBeforeResolve.data.doubts.some((d) => d.id === actId), 'unresolved doubt remains visible in active feed after answer');
+
+      const otherResolve = await req('POST', `/api/doubts/${actId}/resolve`, {}, helperCookie);
+      ok(otherResolve.status === 403, 'other users cannot resolve someone else doubt');
+
+      const ownerResolve = await req('POST', `/api/doubts/${actId}/resolve`, {}, stuCookie);
+      const feedAfterResolve = await req('GET', '/api/doubts', null, helperCookie);
+      const historyAfterResolve = await req('GET', '/api/doubts?history=1', null, stuCookie);
+      ok(
+        ownerResolve.status === 200 &&
+          !feedAfterResolve.data.doubts.some((d) => d.id === actId) &&
+          historyAfterResolve.data.doubts.some((d) => d.id === actId && d.answers_count >= 1),
+        'resolved doubt disappears from active feed and stays preserved in owner history'
+      );
+
+      // Uploaded attachment persists in DB even if local disk file is wiped
+      const attRow = await db.get('SELECT attachment_url FROM doubts WHERE id = ?', [doubtId]);
+      if (attRow?.attachment_url) {
+        const fsMod = require('node:fs');
+        const { UPLOAD_DIR } = require('./server/db');
+        const diskPath = path.join(UPLOAD_DIR, path.basename(attRow.attachment_url));
+        if (fsMod.existsSync(diskPath)) fsMod.unlinkSync(diskPath);
+        const attFetch = await fetch(base + attRow.attachment_url);
+        ok(attFetch.status === 200 && (await attFetch.text()).includes('int mid = low'), 'uploaded attachment served from DB after disk file removal');
+      }
+
+      // Idempotent re-migration does not duplicate or delete existing users, doubts, or badges
+      const beforeCounts = {
+        users: (await db.get('SELECT COUNT(*) AS c FROM users')).c,
+        doubts: (await db.get('SELECT COUNT(*) AS c FROM doubts')).c,
+        answers: (await db.get('SELECT COUNT(*) AS c FROM answers')).c,
+        badges: (await db.get('SELECT COUNT(*) AS c FROM badges')).c,
+      };
+      await initApp();
+      const afterCounts = {
+        users: (await db.get('SELECT COUNT(*) AS c FROM users')).c,
+        doubts: (await db.get('SELECT COUNT(*) AS c FROM doubts')).c,
+        answers: (await db.get('SELECT COUNT(*) AS c FROM answers')).c,
+        badges: (await db.get('SELECT COUNT(*) AS c FROM badges')).c,
+      };
+      ok(
+        JSON.stringify(beforeCounts) === JSON.stringify(afterCounts),
+        're-running migrations does not duplicate or delete users, doubts, answers, or badges'
       );
     } catch (e) {
       console.error('TEST ERROR:', e);

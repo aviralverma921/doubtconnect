@@ -1,5 +1,6 @@
 const express = require('express');
 const multer = require('multer');
+const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { db, UPLOAD_DIR, asyncHandler } = require('../db');
@@ -42,8 +43,9 @@ async function sanitizeDoubt(row, viewer) {
   const answer = await db.get('SELECT * FROM answers WHERE doubt_id = ? ORDER BY is_accepted DESC, created_at DESC LIMIT 1', [row.id]);
   const cntRow = await db.get('SELECT COUNT(*) AS c FROM answers WHERE doubt_id = ?', [row.id]);
   const accRow = await db.get('SELECT COUNT(*) AS c FROM answers WHERE doubt_id = ? AND is_accepted = 1', [row.id]);
+  const { attachment_data: _ignored, ...safeRow } = row;
   return {
-    ...row,
+    ...safeRow,
     author_id: hideAuthor ? null : row.author_id,
     author_name: hideAuthor ? 'Anonymous Student' : author?.full_name || 'Student',
     helper_name: helper?.full_name || null,
@@ -128,14 +130,27 @@ router.get(
   '/',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const { mine = '', status = '', subject = '', q = '', page = '1', limit = '20' } = req.query;
+    const { mine = '', history = '', status = '', subject = '', q = '', page = '1', limit = '20' } = req.query;
     const p = Math.max(1, Number(page) || 1);
     const lim = Math.min(50, Math.max(1, Number(limit) || 20));
     const offset = (p - 1) * lim;
 
     let rows = await db.all('SELECT * FROM doubts ORDER BY created_at DESC');
-    if (mine === '1') rows = rows.filter((r) => r.author_id === req.user.id);
-    if (status) rows = rows.filter((r) => r.status === status);
+    if (history === '1') {
+      rows = rows.filter((r) => r.author_id === req.user.id && r.status === 'Resolved');
+    } else if (mine === '1') {
+      rows = rows.filter((r) => r.author_id === req.user.id);
+      if (status && status !== 'all') rows = rows.filter((r) => r.status === status);
+    } else {
+      if (status === 'all') {
+        // Explicit all-status filter
+      } else if (status) {
+        rows = rows.filter((r) => r.status === status);
+      } else {
+        // Active doubts feed hides resolved doubts while preserving them in DB
+        rows = rows.filter((r) => r.status !== 'Resolved');
+      }
+    }
     if (subject) rows = rows.filter((r) => r.subject.toLowerCase().includes(String(subject).toLowerCase()));
     if (q) {
       const ql = String(q).toLowerCase();
@@ -162,12 +177,14 @@ router.post(
     const now = Date.now();
     const attUrl = req.file ? `/uploads/${req.file.filename}` : '';
     const attName = req.file ? req.file.originalname : '';
+    const attData = req.file && fs.existsSync(req.file.path) ? fs.readFileSync(req.file.path).toString('base64') : '';
+    const attMime = req.file ? req.file.mimetype || 'application/octet-stream' : '';
     const anon = isAnonymous === true || isAnonymous === 'true' || isAnonymous === '1' ? 1 : 0;
 
     await db.run(
       `INSERT INTO doubts (
-        id, author_id, subject, topic, title, body, stuck_point, language, difficulty, is_anonymous, attachment_url, attachment_name, status, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Matching', ?)`,
+        id, author_id, subject, topic, title, body, stuck_point, language, difficulty, is_anonymous, attachment_url, attachment_name, attachment_data, attachment_mime, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Matching', ?)`,
       [
         id,
         req.user.id,
@@ -181,6 +198,8 @@ router.post(
         anon,
         attUrl,
         attName,
+        attData,
+        attMime,
         now,
       ]
     );
@@ -827,7 +846,10 @@ router.post(
   requireAuth,
   asyncHandler(async (req, res) => {
     const doubt = await db.get('SELECT * FROM doubts WHERE id = ?', [req.params.id]);
-    if (!doubt || doubt.author_id !== req.user.id) return res.status(404).json({ error: 'Doubt not found' });
+    if (!doubt) return res.status(404).json({ error: 'Doubt not found' });
+    if (doubt.author_id !== req.user.id) {
+      return res.status(403).json({ error: 'Only the question owner can mark this doubt as resolved.' });
+    }
     if (doubt.status === 'Resolved') return res.json({ ok: true, alreadyResolved: true });
 
     const now = Date.now();

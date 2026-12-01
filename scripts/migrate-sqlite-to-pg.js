@@ -36,6 +36,12 @@ const TABLES = [
   { name: 'ai_interactions', pk: ['id'] },
   { name: 'study_planner', pk: ['id'] },
   { name: 'focus_sessions', pk: ['id'] },
+  { name: 'answer_ratings', pk: ['id'] },
+  { name: 'answer_votes', pk: ['id'] },
+  { name: 'answer_comments', pk: ['id'] },
+  { name: 'xp_transactions', pk: ['id'] },
+  { name: 'content_reports', pk: ['id'] },
+  { name: 'contribution_streaks', pk: ['id'] },
 ];
 
 function rowsEqual(a, b, cols) {
@@ -65,6 +71,13 @@ async function migrate() {
     await client.query('BEGIN');
 
     for (const t of TABLES) {
+      const hasTable = sqlite
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(t.name);
+      if (!hasTable) {
+        summary.push({ table: t.name, sqlite: 0, inserted: 0, verifiedExisting: 0 });
+        continue;
+      }
       const rows = sqlite.prepare(`SELECT * FROM ${t.name}`).all();
       let inserted = 0;
       let verifiedExisting = 0;
