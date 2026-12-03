@@ -78,11 +78,30 @@ function computeLevel(xp) {
 async function createNotification(userId, type, title, body, meta = {}) {
   const id = uid('ntf');
   const now = Date.now();
+  const senderId = meta?.fromId || meta?.senderId || null;
   await db.run(
-    'INSERT INTO notifications (id, user_id, type, title, body, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    [id, userId, type, title, body, JSON.stringify(meta), now]
+    'INSERT INTO notifications (id, user_id, sender_id, type, title, body, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    [id, userId, senderId, type, title, body, JSON.stringify(meta || {}), now]
   );
-  emitToUser(userId, 'notification', { id, type, title, body, meta, created_at: now });
+  let sender = null;
+  if (senderId) {
+    sender = await db.get('SELECT full_name, username, avatar_url FROM users WHERE id = ?', [senderId]);
+  }
+  const unreadRow = await db.get('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0', [userId]);
+  emitToUser(userId, 'notification', {
+    id,
+    type,
+    title,
+    body,
+    meta: meta || {},
+    sender_id: senderId,
+    sender_name: sender?.full_name || null,
+    sender_username: sender?.username || null,
+    sender_avatar: sender?.avatar_url || null,
+    unreadCount: Number(unreadRow?.c || 0),
+    is_read: false,
+    created_at: now,
+  });
 }
 
 function resolveSafeLocalDate(localDate) {

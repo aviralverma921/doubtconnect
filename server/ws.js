@@ -1,5 +1,5 @@
 const { WebSocketServer } = require('ws');
-const { verifySession } = require('./security');
+const { verifySessionDetailed } = require('./security');
 
 const clients = new Map(); // userId -> Set<WebSocket>
 
@@ -33,13 +33,13 @@ function initWebSocket(server) {
 
   wss.on('connection', (ws, req) => {
     const token = parseCookieToken(req.headers.cookie || '');
-    const sess = verifySession(token);
-    if (!sess) {
-      ws.close(1008, 'Unauthorized');
+    const check = verifySessionDetailed(token);
+    if (!check.valid) {
+      ws.close(1008, check.reason === 'release_updated' ? 'RELEASE_UPDATED' : 'Unauthorized');
       return;
     }
 
-    const userId = sess.uid;
+    const userId = check.data.uid;
     ws.isAlive = true;
     ws.on('pong', () => {
       ws.isAlive = true;

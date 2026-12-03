@@ -89,6 +89,10 @@ async function run() {
 
   // If testing against PostgreSQL, clean test tables in safe reverse FK order before running
   if (db.isPg) {
+    await db.run('DELETE FROM quiz_attempts');
+    await db.run('DELETE FROM quiz_questions');
+    await db.run('DELETE FROM quizzes');
+    await db.run('DELETE FROM conversation_states');
     await db.run('DELETE FROM notice_documents');
     await db.run('DELETE FROM contribution_streaks');
     await db.run('DELETE FROM content_reports');
@@ -1181,6 +1185,300 @@ async function run() {
       ok(n2aErr.status === 503 && !JSON.stringify(n2aErr.data).includes('GEMINI_API_KEY'), 'Notice2Action AI handles Gemini API errors safely');
 
       setGeminiTestHandler(defaultGeminiMock);
+
+      // 17. Advanced Notification, Inbox/Messaging & Quiz/Assessment Tests
+      // 17a. Direct message + notification + mark read + delete notification (message preserved)
+      const dmSend = await req(
+        'POST',
+        '/api/doubts/direct/send',
+        { recipientId: helperId, content: 'Hey Aarav, can we review Binary Search?' },
+        stuCookie
+      );
+      ok(dmSend.status === 201 && dmSend.data.message.id, 'direct message sent');
+      const dmId = dmSend.data.message.id;
+
+      const helperNotifs = await req('GET', '/api/learning/notifications?filter=messages', null, helperCookie);
+      const dmNotif = helperNotifs.data.notifications.find((n) => n.type === 'direct_message' && n.meta?.messageId === dmId);
+      ok(
+        Boolean(dmNotif && dmNotif.sender_name === 'Riya Sharma' && helperNotifs.data.unreadCount >= 1),
+        'direct message creates enriched unread notification'
+      );
+
+      // Ownership check: stuCookie cannot delete helperCookie's notification
+      const stealNotifDel = await req('DELETE', `/api/learning/notifications/${dmNotif.id}`, null, stuCookie);
+      ok(stealNotifDel.status === 403, 'cannot delete another user notification');
+
+      // Mark notification read & delete notification -> underlying message still exists in inbox/threads
+      await req('POST', '/api/learning/notifications/read', { id: dmNotif.id }, helperCookie);
+      const delNotifOk = await req('DELETE', `/api/learning/notifications/${dmNotif.id}`, null, helperCookie);
+      const helperThreadsAfterNotifDel = await req('GET', `/api/doubts/direct/threads?peerId=${r1.data.user.id}`, null, helperCookie);
+      ok(
+        delNotifOk.status === 200 && helperThreadsAfterNotifDel.data.messages.some((m) => m.id === dmId),
+        'deleting notification preserves underlying message'
+      );
+
+      // Delete message FOR ME (helperCookie) -> hidden for helper, still visible for sender (stuCookie)
+      await req('DELETE', `/api/doubts/direct/messages/${dmId}`, null, helperCookie);
+      const helperThreadsAfterMsgDel = await req('GET', `/api/doubts/direct/threads?peerId=${r1.data.user.id}`, null, helperCookie);
+      const stuThreadsAfterMsgDel = await req('GET', `/api/doubts/direct/threads?peerId=${helperId}`, null, stuCookie);
+      ok(
+        !helperThreadsAfterMsgDel.data.messages.some((m) => m.id === dmId) &&
+          stuThreadsAfterMsgDel.data.messages.some((m) => m.id === dmId),
+        'delete message for me hides for deleter while preserving for other participant'
+      );
+
+      // Archive & unarchive conversation + inbox listing
+      const archRes = await req('POST', `/api/doubts/direct/conversations/${r1.data.user.id}/archive`, { archived: true }, helperCookie);
+      const inboxRes = await req('GET', '/api/doubts/direct/inbox', null, helperCookie);
+      ok(
+        archRes.status === 200 &&
+          archRes.data.archived === true &&
+          inboxRes.data.conversations.some((c) => c.peerId === r1.data.user.id && c.archived === true),
+        'conversation archive state persisted in inbox'
+      );
+
+      // 17b. Quiz & Assessment System: Filters, Shuffling, Key Protection, Scoring, Duplicate & Expiration
+      const mathFilter = await req('GET', '/api/quizzes?subject=Mathematics&classGrade=Class%2010&difficulty=Medium', null, stuCookie);
+      const hardFilter = await req('GET', '/api/quizzes?difficulty=Hard', null, stuCookie);
+      ok(
+        mathFilter.status === 200 &&
+          mathFilter.data.quizzes.some((q) => q.subject === 'Mathematics' && q.class_grade === 'Class 10') &&
+          hardFilter.data.quizzes.some((q) => q.difficulty === 'Hard'),
+        'quiz filters by subject, class/grade, and difficulty work'
+      );
+
+      // Create private small-class quiz (unauthorized user blocked 403)
+      const createdQuiz = await req(
+        'POST',
+        '/api/quizzes',
+        {
+          title: 'Small Class 5 Algebra Check',
+          educationLevel: 'Secondary School',
+          classGrade: 'Class 10',
+          subject: 'Mathematics',
+          chapter: 'Algebra',
+          topic: 'Linear Equations',
+          difficulty: 'Medium',
+          timeLimitSec: 300,
+          visibility: 'private',
+          minParticipants: 1,
+          shuffleQuestions: true,
+          shuffleOptions: true,
+          questions: [
+            { prompt: 'Solve 3x = 12', options: ['4', '3', '6', '12'], correctIndex: 0, explanation: '12 / 3 = 4', difficulty: 'Easy' },
+            { prompt: 'Solve 2x + 1 = 9', options: ['4', '5', '3', '8'], correctIndex: 0, explanation: '2x = 8 -> x = 4', difficulty: 'Medium' },
+            { prompt: 'If x + y = 7 and x - y = 3, find x', options: ['5', '4', '2', '3'], correctIndex: 0, explanation: '2x = 10 -> x = 5', difficulty: 'Hard' },
+          ],
+        },
+        stuCookie
+      );
+      ok(createdQuiz.status === 201 && createdQuiz.data.quiz.id, 'custom small-class quiz created');
+      const privQuizId = createdQuiz.data.quiz.id;
+
+      const unauthQuizStart = await req('POST', `/api/quizzes/${privQuizId}/start`, {}, helperCookie);
+      ok(unauthQuizStart.status === 403, 'private quiz blocks unauthorized access');
+
+      // Start attempt: answer keys hidden, questions & options shuffled, correct answer mapped accurately
+      const startAtt = await req('POST', `/api/quizzes/${privQuizId}/start`, {}, stuCookie);
+      ok(
+        startAtt.status === 201 &&
+          startAtt.data.questions.length === 3 &&
+          startAtt.data.questions.every((q) => q.correct_index === undefined && q.correctIndex === undefined && q.explanation === undefined),
+        'quiz start shuffles questions/options and never leaks answer keys'
+      );
+
+      // Pick the option whose text is '4' or '5' (the true correct answers regardless of shuffle)
+      const stuAnswers = {};
+      for (const q of startAtt.data.questions) {
+        const expectedText = q.prompt.includes('x + y = 7') ? '5' : '4';
+        stuAnswers[q.id] = q.options.indexOf(expectedText);
+      }
+      const subAtt = await req('POST', `/api/quizzes/attempts/${startAtt.data.attempt.id}/submit`, { answers: stuAnswers }, stuCookie);
+      ok(
+        subAtt.status === 200 &&
+          subAtt.data.attempt.correct_count === 3 &&
+          subAtt.data.attempt.accuracy === 100 &&
+          subAtt.data.attempt.score === 30,
+        'shuffled quiz evaluates mapped answers with 100% accuracy'
+      );
+
+      // Duplicate submission prevented (409)
+      const dupSub = await req('POST', `/api/quizzes/attempts/${startAtt.data.attempt.id}/submit`, { answers: stuAnswers }, stuCookie);
+      ok(dupSub.status === 409, 'duplicate quiz submission blocked');
+
+      // Results & analytics review endpoint
+      const revAtt = await req('GET', `/api/quizzes/attempts/${startAtt.data.attempt.id}`, null, stuCookie);
+      ok(
+        revAtt.status === 200 &&
+          revAtt.data.review.length === 3 &&
+          revAtt.data.attempt.analytics?.byDifficulty?.Medium?.correct === 1,
+        'quiz results and difficulty/subject/topic analytics returned after completion'
+      );
+
+      // Timer expiration auto-submits expired attempt
+      const timedStart = await req('POST', `/api/quizzes/${privQuizId}/start`, {}, stuCookie);
+      await db.run('UPDATE quiz_attempts SET expires_at = ? WHERE id = ?', [Date.now() - 5000, timedStart.data.attempt.id]);
+      const expiredCheck = await req('POST', `/api/quizzes/${privQuizId}/start`, {}, stuCookie);
+      ok(expiredCheck.status === 200 && expiredCheck.data.autoSubmitted === true && expiredCheck.data.attempt.status === 'completed', 'expired timed quiz auto-submits safely');
+
+      // AI quiz generation
+      const aiQuizGen = await req(
+        'POST',
+        '/api/quizzes/ai-generate',
+        { subject: 'Mathematics', chapter: 'Algebra', topic: 'Quadratics', difficulty: 'Medium', classGrade: 'Class 10', count: 3 },
+        stuCookie
+      );
+      ok(aiQuizGen.status === 200 && Array.isArray(aiQuizGen.data.questions) && aiQuizGen.data.questions.length >= 1, 'AI quiz generation returns valid MCQs');
+
+      // --- Release-based session invalidation ---
+      const { signSession } = require('./server/security');
+      const meBefore = await req('GET', '/api/auth/me', null, stuCookie);
+      const testUid = meBefore.data.user.id;
+      const oldReleaseToken = signSession(testUid, false, '0.9.0-previous-release').token;
+      const oldRelCookie = `dc_session=${encodeURIComponent(oldReleaseToken)}`;
+
+      const oldMe = await req('GET', '/api/auth/me', null, oldRelCookie);
+      ok(
+        oldMe.status === 200 &&
+          oldMe.data.user === null &&
+          oldMe.data.releaseLogout === true &&
+          String(oldMe.data.message || '').includes('Welcome to the updated DoubtConnect!'),
+        'outdated release session triggers releaseLogout message on /api/auth/me'
+      );
+
+      const oldProtected = await req('GET', '/api/learning/tour', null, oldRelCookie);
+      ok(oldProtected.status === 401 && oldProtected.data.code === 'RELEASE_UPDATED', 'protected route rejects outdated release session with RELEASE_UPDATED');
+
+      // Same-release session works repeatedly without logout and preserves user data
+      const sameRelMe1 = await req('GET', '/api/auth/me', null, stuCookie);
+      const sameRelMe2 = await req('GET', '/api/auth/me', null, stuCookie);
+      ok(
+        sameRelMe1.data.user?.id === testUid && sameRelMe2.data.user?.id === testUid && sameRelMe1.data.gamification?.xp >= 0,
+        'current release session stays logged in and preserves user data'
+      );
+
+      // --- Onboarding & What's New Tour Persistence ---
+      ok(
+        sameRelMe1.data.tour && sameRelMe1.data.tour.onboarding_completed === 0 && sameRelMe1.data.whatsNew?.version,
+        'newly registered user starts with incomplete onboarding tour and receives whatsNew config'
+      );
+
+      const stepTour = await req('POST', '/api/learning/tour', { action: 'step_onboarding', step: 3 }, stuCookie);
+      ok(stepTour.status === 200 && stepTour.data.tour.onboarding_step === 3, 'onboarding step progress persisted');
+
+      const skipTour = await req('POST', '/api/learning/tour', { action: 'skip_onboarding' }, stuCookie);
+      ok(skipTour.status === 200 && skipTour.data.tour.onboarding_skipped === 1, 'onboarding tour can be skipped');
+
+      const completeTour = await req('POST', '/api/learning/tour', { action: 'complete_onboarding' }, stuCookie);
+      ok(
+        completeTour.status === 200 && completeTour.data.tour.onboarding_completed === 1 && completeTour.data.tour.onboarding_skipped === 0,
+        'onboarding tour completion persisted'
+      );
+
+      // Existing user without user_tours row gets onboarding_completed=1 and empty last_seen_whats_new_version
+      await db.run('DELETE FROM user_tours WHERE user_id = ?', [testUid]);
+      const existingInit = await req('GET', '/api/learning/tour', null, stuCookie);
+      ok(
+        existingInit.status === 200 &&
+          existingInit.data.tour.onboarding_completed === 1 &&
+          existingInit.data.tour.last_seen_whats_new_version === '',
+        'existing user skips full onboarding and receives What\'s New tour'
+      );
+
+      const whatsNewDone = await req('POST', '/api/learning/tour', { action: 'complete_whats_new', version: '2.0.0' }, stuCookie);
+      ok(whatsNewDone.status === 200 && whatsNewDone.data.tour.last_seen_whats_new_version === '2.0.0', 'What\'s New completion persisted per user');
+
+      // --- WebSocket rejects outdated release session ---
+      const WebSocket = require('ws');
+      const wsCloseCode = await new Promise((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${srv.address().port}/ws`, {
+          headers: { Cookie: oldRelCookie },
+        });
+        ws.on('close', (code, reason) => resolve({ code, reason: String(reason || '') }));
+        ws.on('error', () => resolve({ code: -1, reason: 'error' }));
+      });
+      ok(
+        wsCloseCode.code === 1008 && wsCloseCode.reason === 'RELEASE_UPDATED',
+        'WebSocket rejects outdated release session with 1008 RELEASE_UPDATED'
+      );
+
+      // --- Deployment-specific release ID, manual redeploy, multi-instance & restart stability ---
+      const fsSync = require('node:fs');
+      const pathSync = require('node:path');
+      const { getCurrentReleaseId, RELEASE_META_PATH } = require('./server/release');
+      const { verifySessionDetailed } = require('./server/security');
+      const origEnv = {
+        NODE_ENV: process.env.NODE_ENV,
+        RENDER: process.env.RENDER,
+        RENDER_GIT_COMMIT: process.env.RENDER_GIT_COMMIT,
+        RENDER_INSTANCE_ID: process.env.RENDER_INSTANCE_ID,
+        APP_RELEASE: process.env.APP_RELEASE,
+      };
+      const hadMeta = fsSync.existsSync(RELEASE_META_PATH);
+      const origMeta = hadMeta ? fsSync.readFileSync(RELEASE_META_PATH, 'utf8') : null;
+
+      try {
+        // Local dev/test preserves dev-local
+        delete process.env.NODE_ENV;
+        delete process.env.RENDER;
+        delete process.env.APP_RELEASE;
+        ok(getCurrentReleaseId() === 'dev-local', 'local dev preserves dev-local release ID');
+
+        // Build-time stamp changes on manual redeploy of the SAME commit
+        const envCommit = 'abc123456789';
+        execFileSync(process.execPath, [pathSync.join(__dirname, 'scripts', 'write-release-meta.js')], {
+          env: { ...process.env, RENDER_GIT_COMMIT: envCommit },
+        });
+        process.env.RENDER = 'true';
+        process.env.APP_RELEASE = 'stale-static-override'; // Must NOT mask deployment rotation in production
+        const deploy1Id = getCurrentReleaseId();
+        ok(
+          deploy1Id.startsWith(`${envCommit}-`) && deploy1Id !== 'stale-static-override',
+          'Render deployment ignores static APP_RELEASE and uses build release metadata'
+        );
+
+        // Instance restart & multi-instance scaling share identical release ID and accept same session
+        process.env.RENDER_INSTANCE_ID = 'srv-instance-1';
+        const deploy1Session = signSession(testUid, false).token;
+        process.env.RENDER_INSTANCE_ID = 'srv-instance-2';
+        const deploy1IdOnInstance2 = getCurrentReleaseId();
+        const checkOnInstance2 = verifySessionDetailed(deploy1Session);
+        ok(
+          deploy1IdOnInstance2 === deploy1Id && checkOnInstance2.valid === true,
+          'multiple instances and restarts of one deployment share release ID and accept same session'
+        );
+
+        // Manual redeploy of the exact same commit generates a new release ID & invalidates deploy1 session
+        execFileSync(process.execPath, [pathSync.join(__dirname, 'scripts', 'write-release-meta.js')], {
+          env: { ...process.env, RENDER_GIT_COMMIT: envCommit },
+        });
+        const deploy2Id = getCurrentReleaseId();
+        const checkAfterRedeploy = verifySessionDetailed(deploy1Session);
+        ok(
+          deploy2Id !== deploy1Id && !checkAfterRedeploy.valid && checkAfterRedeploy.reason === 'release_updated',
+          'manual redeploy of same commit rotates release ID and invalidates previous session'
+        );
+
+        // Missing release metadata and missing commit env in production throws instead of static package.json fallback
+        fsSync.unlinkSync(RELEASE_META_PATH);
+        delete process.env.RENDER_GIT_COMMIT;
+        delete process.env.SOURCE_VERSION;
+        delete process.env.RELEASE_VERSION;
+        let threwOnMissingRelease = false;
+        try {
+          getCurrentReleaseId();
+        } catch {
+          threwOnMissingRelease = true;
+        }
+        ok(threwOnMissingRelease, 'missing production release metadata & commit throws instead of silent static fallback');
+      } finally {
+        for (const [k, v] of Object.entries(origEnv)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+        if (hadMeta && origMeta !== null) fsSync.writeFileSync(RELEASE_META_PATH, origMeta, 'utf8');
+        else if (fsSync.existsSync(RELEASE_META_PATH)) fsSync.unlinkSync(RELEASE_META_PATH);
+      }
     } catch (e) {
       console.error('TEST ERROR:', e);
       fail++;

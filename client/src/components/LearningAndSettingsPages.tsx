@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { SkeletonList } from './MotionPrimitives';
 import {
   CheckSquare,
   Clock,
@@ -14,6 +15,13 @@ import {
   Star,
   Trophy,
   ThumbsUp,
+  Archive,
+  Search,
+  Check,
+  X,
+  MessageSquare,
+  Edit3,
+  MailOpen,
 } from 'lucide-react';
 import { apiFetch, Gamification, User, UserProfile } from '../api';
 
@@ -143,117 +151,575 @@ export const MyLearningPage: React.FC<{
   );
 };
 
-export const MessagesPage: React.FC<{ user: User }> = ({ user }) => {
-  const [connections, setConnections] = useState<any[]>([]);
+export const MessagesPage: React.FC<{
+  user: User;
+  initialPeerId?: string | null;
+  lastWsDirect?: any;
+  onInboxChanged?: () => void;
+}> = ({ user, initialPeerId, lastWsDirect, onInboxChanged }) => {
+  const [tab, setTab] = useState<'all' | 'unread' | 'requests' | 'archived'>('all');
+  const [conversations, setConversations] = useState<any[]>([]);
+  const [requests, setRequests] = useState<any[]>([]);
   const [messages, setMessages] = useState<any[]>([]);
-  const [activePeerId, setActivePeerId] = useState('');
+  const [activePeerId, setActivePeerId] = useState(initialPeerId || '');
+  const [searchConv, setSearchConv] = useState('');
+  const [searchInChat, setSearchInChat] = useState('');
   const [text, setText] = useState('');
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
 
   const load = async () => {
-    const [c, m] = await Promise.all([
+    const [inboxRes, connRes, threadRes] = await Promise.all([
+      apiFetch<{ conversations: any[] }>('/api/doubts/direct/inbox'),
       apiFetch<{ connections: any[] }>('/api/community/connections'),
       apiFetch<{ messages: any[] }>('/api/doubts/direct/threads'),
     ]);
-    const accepted = c.connections.filter((x) => x.status === 'accepted').map((x) => ({
-      id: x.requester_id === user.id ? x.receiver_id : x.requester_id,
-      name: x.requester_id === user.id ? x.rec_name : x.req_name,
-    }));
-    setConnections(accepted);
-    if (!activePeerId && accepted.length > 0) setActivePeerId(accepted[0].id);
-    setMessages(m.messages);
+    setConversations(inboxRes.conversations || []);
+    setRequests(
+      (connRes.connections || []).filter((c) => c.status === 'pending' && c.receiver_id === user.id)
+    );
+    setMessages(threadRes.messages || []);
+    if (!activePeerId && !initialPeerId && inboxRes.conversations?.length > 0) {
+      setActivePeerId(inboxRes.conversations[0].peerId);
+    }
   };
 
   useEffect(() => {
     load().catch(() => {});
   }, []);
 
-  const thread = messages.filter(
-    (m) => (m.sender_id === user.id && m.recipient_id === activePeerId) || (m.sender_id === activePeerId && m.recipient_id === user.id)
-  );
+  useEffect(() => {
+    if (initialPeerId) {
+      setActivePeerId(initialPeerId);
+      apiFetch(`/api/doubts/direct/conversations/${initialPeerId}/read`, { method: 'POST' })
+        .then(() => {
+          load();
+          onInboxChanged?.();
+        })
+        .catch(() => {});
+    }
+  }, [initialPeerId]);
+
+  useEffect(() => {
+    if (lastWsDirect) {
+      load().catch(() => {});
+    }
+  }, [lastWsDirect]);
+
+  const selectPeer = async (peerId: string) => {
+    setActivePeerId(peerId);
+    await apiFetch(`/api/doubts/direct/conversations/${peerId}/read`, { method: 'POST' }).catch(() => {});
+    load();
+    onInboxChanged?.();
+  };
+
+  const filteredConvs = conversations.filter((c) => {
+    if (tab === 'archived' && !c.archived) return false;
+    if (tab !== 'archived' && c.archived) return false;
+    if (tab === 'unread' && c.unreadCount === 0) return false;
+    if (searchConv.trim()) {
+      const ql = searchConv.trim().toLowerCase();
+      if (!`${c.name || ''} ${c.username || ''}`.toLowerCase().includes(ql)) return false;
+    }
+    return true;
+  });
+
+  const activeConv = conversations.find((c) => c.peerId === activePeerId) || null;
+  const thread = messages.filter((m) => {
+    const isPeer =
+      (m.sender_id === user.id && m.recipient_id === activePeerId) ||
+      (m.sender_id === activePeerId && m.recipient_id === user.id);
+    if (!isPeer) return false;
+    if (searchInChat.trim() && !String(m.content || '').toLowerCase().includes(searchInChat.trim().toLowerCase())) {
+      return false;
+    }
+    return true;
+  });
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activePeerId || !text.trim()) return;
-    await apiFetch('/api/doubts/direct/send', { method: 'POST', body: JSON.stringify({ recipientId: activePeerId, content: text }) });
+    await apiFetch('/api/doubts/direct/send', {
+      method: 'POST',
+      body: JSON.stringify({ recipientId: activePeerId, content: text }),
+    });
     setText('');
     load();
   };
 
   return (
-    <div className="space-y-5">
-      <h1 className="text-2xl font-bold">Messages</h1>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 min-h-[420px]">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 space-y-1">
-          <p className="text-xs font-semibold uppercase text-slate-400 px-2 py-1">Connected Mates</p>
-          {connections.length === 0 ? (
-            <p className="text-xs text-slate-500 p-2">Connect with students in College Community to chat.</p>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold flex items-center gap-2">
+          <MessageSquare className="w-6 h-6 text-indigo-600" /> Inbox &amp; Messages
+        </h1>
+        <div className="flex flex-wrap gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+          {[
+            ['all', 'All Messages'],
+            ['unread', 'Unread'],
+            ['requests', `Requests (${requests.length})`],
+            ['archived', 'Archived'],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setTab(id as any)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                tab === id ? 'bg-white dark:bg-slate-900 shadow-sm text-indigo-600' : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {tab === 'requests' ? (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
+          {requests.length === 0 ? (
+            <p className="p-8 text-center text-sm text-slate-500">No pending connection requests.</p>
           ) : (
-            connections.map((c) => (
-              <button
-                key={c.id}
-                onClick={() => setActivePeerId(c.id)}
-                className={`w-full text-left px-3 py-2 rounded-xl text-sm font-medium ${activePeerId === c.id ? 'bg-indigo-600 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-              >
-                {c.name}
-              </button>
+            requests.map((r) => (
+              <div key={r.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  {r.req_avatar ? (
+                    <img src={r.req_avatar} alt={r.req_name} className="w-10 h-10 rounded-full object-cover" />
+                  ) : (
+                    <div className="w-10 h-10 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold text-sm">
+                      {String(r.req_name || 'S')[0].toUpperCase()}
+                    </div>
+                  )}
+                  <div>
+                    <p className="font-semibold text-sm">{r.req_name}</p>
+                    <p className="text-xs text-slate-500">{r.req_college || 'DoubtConnect Student'}</p>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={async () => {
+                      await apiFetch(`/api/community/connections/${r.id}/respond`, { method: 'POST', body: JSON.stringify({ accept: true }) });
+                      load();
+                      onInboxChanged?.();
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1"
+                  >
+                    <Check className="w-3.5 h-3.5" /> Accept
+                  </button>
+                  <button
+                    onClick={async () => {
+                      await apiFetch(`/api/community/connections/${r.id}/respond`, { method: 'POST', body: JSON.stringify({ accept: false }) });
+                      load();
+                      onInboxChanged?.();
+                    }}
+                    className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold flex items-center gap-1"
+                  >
+                    <X className="w-3.5 h-3.5" /> Decline
+                  </button>
+                </div>
+              </div>
             ))
           )}
         </div>
-        <div className="md:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
-          <div className="space-y-2 overflow-y-auto max-h-80">
-            {thread.map((m) => (
-              <div key={m.id} className={`p-3 rounded-xl max-w-[75%] text-sm ${m.sender_id === user.id ? 'ml-auto bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800'}`}>
-                {m.content}
-              </div>
-            ))}
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 min-h-[460px]">
+          {/* Left: Conversation List */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 space-y-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                value={searchConv}
+                onChange={(e) => setSearchConv(e.target.value)}
+                placeholder="Search by name or @username..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+              />
+            </div>
+
+            <div className="space-y-1 max-h-[380px] overflow-y-auto">
+              {filteredConvs.length === 0 ? (
+                <p className="text-xs text-slate-500 p-4 text-center">No conversations in this view.</p>
+              ) : (
+                filteredConvs.map((c) => (
+                  <button
+                    key={c.peerId}
+                    onClick={() => selectPeer(c.peerId)}
+                    className={`w-full text-left p-2.5 rounded-xl flex items-center justify-between gap-2 transition ${
+                      activePeerId === c.peerId
+                        ? 'bg-indigo-600 text-white'
+                        : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold text-xs truncate">
+                        {c.name} {c.username ? <span className="opacity-70">@{c.username}</span> : ''}
+                      </p>
+                      <p className={`text-[11px] truncate ${activePeerId === c.peerId ? 'text-indigo-100' : 'text-slate-500'}`}>
+                        {c.lastMessage || 'Start a conversation'}
+                      </p>
+                    </div>
+                    {c.unreadCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white shrink-0">
+                        {c.unreadCount}
+                      </span>
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
           </div>
-          {activePeerId && (
-            <form onSubmit={send} className="flex gap-2 mt-4">
-              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Write a message..." className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm" />
-              <button type="submit" className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold flex items-center gap-1">
-                <Send className="w-4 h-4" /> Send
-              </button>
-            </form>
-          )}
+
+          {/* Right: Active Thread */}
+          <div className="md:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
+            {activeConv ? (
+              <>
+                <div className="pb-3 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-sm">{activeConv.name}</p>
+                    {activeConv.username && <p className="text-[11px] text-slate-400">@{activeConv.username}</p>}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      value={searchInChat}
+                      onChange={(e) => setSearchInChat(e.target.value)}
+                      placeholder="Search in chat..."
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs w-32"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch(`/api/doubts/direct/conversations/${activeConv.peerId}/unread`, { method: 'POST' });
+                        load();
+                      }}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-50 dark:hover:bg-slate-800"
+                      title="Mark as unread"
+                    >
+                      <MailOpen className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch(`/api/doubts/direct/conversations/${activeConv.peerId}/archive`, { method: 'POST' });
+                        load();
+                      }}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-50 dark:hover:bg-slate-800"
+                      title={activeConv.archived ? 'Unarchive conversation' : 'Archive conversation'}
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!window.confirm('Delete this conversation for you? Other participants will still keep their copy.')) return;
+                        await apiFetch(`/api/doubts/direct/conversations/${activeConv.peerId}`, { method: 'DELETE' });
+                        load();
+                      }}
+                      className="p-1.5 rounded-lg border border-rose-200 text-rose-600 text-xs hover:bg-rose-50"
+                      title="Delete conversation for me"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 overflow-y-auto max-h-80 py-3">
+                  {thread.length === 0 ? (
+                    <p className="text-center text-xs text-slate-400 py-8">No messages yet.</p>
+                  ) : (
+                    thread.map((m) => {
+                      const mine = m.sender_id === user.id;
+                      return (
+                        <div key={m.id} className={`group flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
+                          {editingMsgId === m.id ? (
+                            <div className="flex gap-1.5 max-w-[85%]">
+                              <input
+                                value={editingText}
+                                onChange={(e) => setEditingText(e.target.value)}
+                                className="px-2.5 py-1.5 rounded-lg border text-xs bg-white dark:bg-slate-800"
+                              />
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await apiFetch(`/api/doubts/direct/messages/${m.id}`, {
+                                    method: 'PATCH',
+                                    body: JSON.stringify({ content: editingText }),
+                                  });
+                                  setEditingMsgId(null);
+                                  load();
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-xs"
+                              >
+                                Save
+                              </button>
+                              <button type="button" onClick={() => setEditingMsgId(null)} className="px-2 py-1 text-xs">
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <div className={`p-3 rounded-xl max-w-[78%] text-sm ${mine ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800'}`}>
+                              <p>{m.content}</p>
+                              <div className={`flex items-center gap-2 mt-1 text-[10px] ${mine ? 'text-indigo-200' : 'text-slate-400'}`}>
+                                <span>{new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                                {m.edited_at ? <span>(Edited)</span> : null}
+                                {mine && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingMsgId(m.id);
+                                      setEditingText(m.content);
+                                    }}
+                                    className="hover:underline"
+                                  >
+                                    <Edit3 className="w-3 h-3 inline" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (!window.confirm('Delete this message for you?')) return;
+                                    await apiFetch(`/api/doubts/direct/messages/${m.id}`, { method: 'DELETE' });
+                                    load();
+                                  }}
+                                  className="hover:underline"
+                                  title="Delete for me"
+                                >
+                                  <Trash2 className="w-3 h-3 inline" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <form onSubmit={send} className="flex gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <input
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    placeholder="Write a message..."
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                  />
+                  <button type="submit" className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold flex items-center gap-1">
+                    <Send className="w-4 h-4" /> Send
+                  </button>
+                </form>
+              </>
+            ) : (
+              <p className="text-center text-sm text-slate-400 m-auto">Select a conversation to start messaging.</p>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };
 
-export const NotificationsPage: React.FC<{ onRead: () => void }> = ({ onRead }) => {
+export const NotificationsPage: React.FC<{
+  onRead: () => void;
+  onOpenChat: (peerId: string) => void;
+  lastWsNotification?: any;
+}> = ({ onRead, onOpenChat, lastWsNotification }) => {
   const [list, setList] = useState<any[]>([]);
+  const [filter, setFilter] = useState<'all' | 'unread' | 'messages' | 'connections' | 'quizzes'>('all');
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+
   const load = async () => {
-    const res = await apiFetch<{ notifications: any[] }>('/api/learning/notifications');
-    setList(res.notifications);
+    try {
+      const res = await apiFetch<{ notifications: any[] }>(`/api/learning/notifications?filter=${filter}`);
+      setList(res.notifications || []);
+    } finally {
+      setLoading(false);
+    }
   };
+
   useEffect(() => {
     load().catch(() => {});
-  }, []);
+  }, [filter]);
+
+  useEffect(() => {
+    if (lastWsNotification) {
+      load().catch(() => {});
+    }
+  }, [lastWsNotification]);
+
+  const markRead = async (id?: string) => {
+    await apiFetch('/api/learning/notifications/read', {
+      method: 'POST',
+      body: JSON.stringify(id ? { id } : {}),
+    });
+    await load();
+    onRead();
+  };
+
+  const deleteOne = async (id: string) => {
+    if (!window.confirm('Delete this notification? Underlying messages and conversations will be preserved.')) return;
+    await apiFetch(`/api/learning/notifications/${id}`, { method: 'DELETE' });
+    await load();
+    onRead();
+  };
+
+  const clearRead = async () => {
+    if (!window.confirm('Clear all read notifications?')) return;
+    await apiFetch('/api/learning/notifications/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ clearRead: true }),
+    });
+    await load();
+    onRead();
+  };
+
+  const deleteSelected = async () => {
+    if (selectedIds.length === 0) return;
+    if (!window.confirm(`Delete ${selectedIds.length} selected notifications?`)) return;
+    await apiFetch('/api/learning/notifications/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids: selectedIds }),
+    });
+    setSelectedIds([]);
+    setSelectMode(false);
+    await load();
+    onRead();
+  };
+
+  const respondConnection = async (n: any, accept: boolean) => {
+    await apiFetch(`/api/community/connections/${n.meta.connectionId}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ accept }),
+    });
+    await load();
+    onRead();
+  };
 
   return (
-    <div className="space-y-5 max-w-2xl">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold flex items-center gap-2"><Bell className="w-6 h-6 text-indigo-600" /> Notifications</h1>
-        <button
-          onClick={async () => {
-            await apiFetch('/api/learning/notifications/read', { method: 'POST', body: JSON.stringify({}) });
-            load();
-            onRead();
-          }}
-          className="text-xs font-semibold text-indigo-600 hover:underline"
-        >
-          Mark all as read
-        </button>
+    <div className="space-y-5 max-w-3xl">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold flex items-center gap-2">
+          <Bell className="w-6 h-6 text-indigo-600" /> Notification Centre
+        </h1>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button onClick={() => markRead()} className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 font-semibold">
+            Mark All Read
+          </button>
+          <button onClick={clearRead} className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold">
+            Clear Read
+          </button>
+          <button
+            onClick={() => {
+              setSelectMode(!selectMode);
+              setSelectedIds([]);
+            }}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
+          >
+            {selectMode ? 'Cancel Select' : 'Select Multiple'}
+          </button>
+          {selectMode && selectedIds.length > 0 && (
+            <button onClick={deleteSelected} className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-semibold">
+              Delete Selected ({selectedIds.length})
+            </button>
+          )}
+        </div>
       </div>
+
+      <div className="flex flex-wrap gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl w-fit">
+        {[
+          ['all', 'All'],
+          ['unread', 'Unread'],
+          ['messages', 'Messages'],
+          ['connections', 'Connections'],
+          ['quizzes', 'Quizzes'],
+        ].map(([id, label]) => (
+          <button
+            key={id}
+            onClick={() => setFilter(id as any)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+              filter === id ? 'bg-white dark:bg-slate-900 shadow-sm text-indigo-600' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800">
-        {list.length === 0 ? (
+        {loading ? (
+          <div className="p-4">
+            <SkeletonList count={3} />
+          </div>
+        ) : list.length === 0 ? (
           <p className="p-8 text-center text-sm text-slate-500">You&apos;re all caught up!</p>
         ) : (
           list.map((n) => (
-            <div key={n.id} className={`p-4 ${n.is_read ? 'opacity-65' : ''}`}>
-              <p className="font-semibold text-sm">{n.title}</p>
-              <p className="text-xs text-slate-500 mt-0.5">{n.body}</p>
+            <div key={n.id} className={`p-4 flex flex-wrap items-start justify-between gap-3 ${n.is_read ? 'opacity-70' : 'bg-indigo-50/30 dark:bg-indigo-950/10'}`}>
+              <div className="flex items-start gap-3 min-w-0 flex-1">
+                {selectMode && (
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.includes(n.id)}
+                    onChange={(e) =>
+                      setSelectedIds((prev) =>
+                        e.target.checked ? [...prev, n.id] : prev.filter((x) => x !== n.id)
+                      )
+                    }
+                    className="mt-1 rounded text-indigo-600"
+                  />
+                )}
+                {n.sender_avatar ? (
+                  <img src={n.sender_avatar} alt={n.sender_name || 'Sender'} className="w-9 h-9 rounded-full object-cover shrink-0" />
+                ) : (
+                  <div className="w-9 h-9 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-600 flex items-center justify-center font-bold text-xs shrink-0">
+                    {String(n.sender_name || 'D')[0].toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold text-sm">{n.title}</span>
+                    {!n.is_read && <span className="w-2 h-2 rounded-full bg-indigo-600" />}
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500">
+                      {n.type.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+                  {n.sender_name && (
+                    <p className="text-[11px] text-slate-500">
+                      From {n.sender_name} {n.sender_username ? `@${n.sender_username}` : ''} {n.sender_college ? `· ${n.sender_college}` : ''}
+                    </p>
+                  )}
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">{n.body}</p>
+                  <p className="text-[11px] text-slate-400 mt-1">{new Date(n.created_at).toLocaleString()}</p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {n.type === 'direct_message' && n.meta?.fromId && (
+                  <button
+                    onClick={async () => {
+                      await markRead(n.id);
+                      onOpenChat(n.meta.fromId);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-xs font-semibold"
+                  >
+                    Reply
+                  </button>
+                )}
+                {n.type === 'connection_request' && n.meta?.connectionId && n.connection_status === 'pending' && (
+                  <>
+                    <button onClick={() => respondConnection(n, true)} className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold">
+                      Accept
+                    </button>
+                    <button onClick={() => respondConnection(n, false)} className="px-2.5 py-1 rounded-lg border text-xs font-semibold">
+                      Decline
+                    </button>
+                  </>
+                )}
+                {!n.is_read && (
+                  <button onClick={() => markRead(n.id)} className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold">
+                    Mark Read
+                  </button>
+                )}
+                <button onClick={() => deleteOne(n.id)} className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600" title="Delete notification">
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           ))
         )}

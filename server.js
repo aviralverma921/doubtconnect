@@ -9,6 +9,7 @@ const { attachUser } = require('./server/security');
 const { isEmailConfigured, buildOtpEmailHtml, sendMail } = require('./server/mailer');
 const { initWebSocket } = require('./server/ws');
 const { seedBadges } = require('./server/gamification');
+const { getCurrentReleaseId } = require('./server/release');
 
 const authRoutes = require('./server/routes/auth');
 const communityRoutes = require('./server/routes/community');
@@ -17,6 +18,7 @@ const gamificationRoutes = require('./server/routes/gamification');
 const doubtsRoutes = require('./server/routes/doubts');
 const aiRoutes = require('./server/routes/ai');
 const notice2actionRoutes = require('./server/routes/notice2action');
+const { router: quizRoutes, seedStarterQuizzes } = require('./server/routes/quizzes');
 const learningRoutes = require('./server/routes/learning');
 
 const PORT = process.env.PORT || 3000;
@@ -125,6 +127,7 @@ app.use('/api/gamification', gamificationRoutes);
 app.use('/api/doubts', doubtsRoutes);
 app.use('/api/ai', aiRoutes);
 app.use('/api/notice2action', notice2actionRoutes);
+app.use('/api/quizzes', quizRoutes);
 app.use('/api/learning', learningRoutes);
 
 app.use('/uploads', express.static(UPLOAD_DIR));
@@ -171,13 +174,16 @@ const server = http.createServer(app);
 initWebSocket(server);
 
 async function initApp() {
+  getCurrentReleaseId();
   await db.init();
   await seedBadges();
+  await seedStarterQuizzes();
 }
 
 if (require.main === module) {
   initApp()
     .then(() => {
+      console.log(`DoubtConnect active release: ${getCurrentReleaseId()}`);
       server.listen(PORT, () => console.log(`DoubtConnect running on http://localhost:${PORT} (${db.isPg ? 'PostgreSQL' : 'SQLite'})`));
     })
     .catch((err) => {

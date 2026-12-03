@@ -42,6 +42,11 @@ const TABLES = [
   { name: 'xp_transactions', pk: ['id'] },
   { name: 'content_reports', pk: ['id'] },
   { name: 'contribution_streaks', pk: ['id'] },
+  { name: 'notice_documents', pk: ['id'] },
+  { name: 'conversation_states', pk: ['user_id', 'peer_id'] },
+  { name: 'quizzes', pk: ['id'] },
+  { name: 'quiz_questions', pk: ['id'] },
+  { name: 'quiz_attempts', pk: ['id'] },
 ];
 
 function rowsEqual(a, b, cols) {

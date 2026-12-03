@@ -106,6 +106,9 @@ const listMatesHandler = asyncHandler(async (req, res) => {
     page = '1',
     limit = '20',
   } = req.query;
+  const cleanStr = (v, max = 100) => String(v || '').trim().slice(0, max);
+  const safeQ = cleanStr(q, 100);
+  const safeCollege = cleanStr(college, 120);
   const p = Math.max(1, Number(page) || 1);
   const lim = Math.min(50, Math.max(1, Number(limit) || 20));
   const offset = (p - 1) * lim;
@@ -113,9 +116,9 @@ const listMatesHandler = asyncHandler(async (req, res) => {
   const where = ['u.id != ?'];
   const params = [req.user.id];
 
-  if (college && String(college).trim()) {
+  if (safeCollege) {
     where.push('(LOWER(up.college_name) LIKE LOWER(?) OR LOWER(up.university_name) LIKE LOWER(?) OR LOWER(up.school_name) LIKE LOWER(?))');
-    const pat = `%${String(college).trim()}%`;
+    const pat = `%${safeCollege}%`;
     params.push(pat, pat, pat);
   }
   if (university && String(university).trim()) {
@@ -166,7 +169,7 @@ const listMatesHandler = asyncHandler(async (req, res) => {
     params.push(pat, pat);
   }
 
-  const rawQ = String(q).trim().replace(/^@+/, '');
+  const rawQ = safeQ.replace(/^@+/, '');
   if (rawQ) {
     where.push(`(
       LOWER(u.full_name) LIKE LOWER(?) OR
@@ -202,7 +205,10 @@ const listMatesHandler = asyncHandler(async (req, res) => {
     params
   );
 
+  const seenIds = new Set();
   const visible = rows.filter((r) => {
+    if (seenIds.has(r.id)) return false;
+    seenIds.add(r.id);
     const priv = JSON.parse(r.privacy_json || '{}');
     return priv.showInSearch !== false;
   });
@@ -519,12 +525,17 @@ router.post(
     if (!conn || conn.receiver_id !== req.user.id) return res.status(404).json({ error: 'Request not found' });
     const status = accept ? 'accepted' : 'rejected';
     await db.run('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?', [status, Date.now(), conn.id]);
+    await db.run(
+      "UPDATE notifications SET is_read = 1 WHERE user_id = ? AND type = 'connection_request' AND meta_json LIKE ?",
+      [req.user.id, `%${conn.id}%`]
+    );
     if (accept) {
       await createNotification(
         conn.requester_id,
         'connection_accepted',
         'Connection accepted',
-        `${req.user.full_name} accepted your connection request.`
+        `${req.user.full_name} accepted your connection request.`,
+        { connectionId: conn.id, fromId: req.user.id }
       );
       await awardXpAndReputation(req.user.id, { xp: 10 });
       await awardXpAndReputation(conn.requester_id, { xp: 10 });

@@ -14,14 +14,15 @@ import {
   Loader2,
   MapPin,
   RotateCcw,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { apiFetch } from '../api';
-import { COUNTRIES } from '../data/locations';
 
 interface Mate {
   id: string;
   full_name: string;
   username: string | null;
+  avatar_url?: string;
   role: string;
   education_level: string;
   college_name: string;
@@ -55,19 +56,20 @@ const EMPTY_FILTERS = {
   college: '',
   course: '',
   branch: '',
-  country: '',
-  state: '',
   year: '',
-  role: '',
 };
 
-export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => void }> = ({ onChallengeSuccess }) => {
+export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => void; myCollege?: string }> = ({
+  onChallengeSuccess,
+  myCollege = '',
+}) => {
   const [mates, setMates] = useState<Mate[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const limit = 12;
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [connections, setConnections] = useState<any[]>([]);
   const [tab, setTab] = useState<'discover' | 'connections'>('discover');
   const [selectedProfile, setSelectedProfile] = useState<any>(null);
@@ -132,8 +134,6 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
       try {
         const qs = new URLSearchParams({
           q,
-          ...(filters.country ? { country: filters.country } : {}),
-          ...(filters.state ? { state: filters.state } : {}),
           limit: '10',
         }).toString();
         const res = await apiFetch<{ institutions: any[] }>(`/api/community/institutions?${qs}`);
@@ -146,7 +146,7 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
       }
     }, 300);
     return () => clearTimeout(instTimerRef.current);
-  }, [collegeInput, filters.country, filters.state]);
+  }, [collegeInput]);
 
   const selectInstitution = (name: string) => {
     setCollegeInput(name);
@@ -222,7 +222,7 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
     }
   };
 
-  const selectedCountry = COUNTRIES.find((c) => c.name === filters.country);
+  const hasActiveFilters = Boolean(filters.q.trim() || filters.college.trim() || filters.course.trim() || filters.branch.trim() || filters.year.trim());
   const totalPages = Math.max(1, Math.ceil(total / limit));
 
   return (
@@ -231,7 +231,7 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
         <div>
           <h1 className="text-2xl font-bold">Find Students &amp; College Mates</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Search by name, @username, institution, course, branch, or location.
+            Search classmates by name, @username, or college.
           </p>
         </div>
         <div className="flex gap-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
@@ -264,9 +264,9 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
       {tab === 'discover' && (
         <>
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {/* Main search bar */}
-              <div className="relative">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+              {/* Primary Search: Name or Username */}
+              <div className="relative md:col-span-6">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                 <input
                   value={filters.q}
@@ -274,13 +274,23 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
                     setPage(1);
                     setFilters({ ...filters, q: e.target.value });
                   }}
-                  placeholder="Search by full name, @username, course, or city..."
-                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                  placeholder="Search by name or @username..."
+                  className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
                 />
+                {filters.q && (
+                  <button
+                    type="button"
+                    onClick={() => { setPage(1); setFilters({ ...filters, q: '' }); }}
+                    aria-label="Clear search query"
+                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
               </div>
 
-              {/* College Autocomplete */}
-              <div className="relative">
+              {/* Primary Filter: College */}
+              <div className="relative md:col-span-4">
                 <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                 <input
                   value={collegeInput}
@@ -308,8 +318,8 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
                       setInstOpen(false);
                     }
                   }}
-                  placeholder="Search college / university (type 2+ chars)..."
-                  className="w-full pl-9 pr-9 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                  placeholder="Filter by college..."
+                  className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
                 />
                 {instLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin text-indigo-600 absolute right-3 top-3" />
@@ -317,7 +327,7 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
                   <button
                     type="button"
                     onClick={clearInstitution}
-                    aria-label="Clear institution filter"
+                    aria-label="Clear college filter"
                     className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
                   >
                     <X className="w-4 h-4" />
@@ -327,9 +337,9 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
                 {instOpen && collegeInput.trim().length >= 2 && (
                   <div className="absolute z-30 mt-1 w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl max-h-60 overflow-y-auto">
                     {instLoading ? (
-                      <p className="p-3 text-xs text-slate-500">Searching institutions...</p>
+                      <p className="p-3 text-xs text-slate-500">Searching colleges...</p>
                     ) : instResults.length === 0 ? (
-                      <p className="p-3 text-xs text-slate-500">No institutions found.</p>
+                      <p className="p-3 text-xs text-slate-500">No colleges found.</p>
                     ) : (
                       instResults.map((inst, idx) => (
                         <button
@@ -343,7 +353,7 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
                           <div>
                             <p className="font-semibold text-slate-800 dark:text-slate-200">{inst.name}</p>
                             <p className="text-[11px] text-slate-500">
-                              {[inst.city, inst.state, inst.country].filter(Boolean).join(', ')} · {inst.category}
+                              {[inst.city, inst.state, inst.country].filter(Boolean).join(', ')}
                             </p>
                           </div>
                           <span className={`px-1.5 py-0.5 rounded text-[10px] shrink-0 ${inst.verified ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
@@ -355,63 +365,67 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
                   </div>
                 )}
               </div>
+
+              {/* Compact Actions: My College, More Filters, Clear */}
+              <div className="md:col-span-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowMoreFilters((s) => !s)}
+                  className={`flex-1 px-3 py-2.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition ${
+                    showMoreFilters
+                      ? 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300'
+                      : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" /> More
+                </button>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    title="Clear all filters"
+                    className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Clear
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-              <input
-                value={filters.course}
-                onChange={(e) => { setPage(1); setFilters({ ...filters, course: e.target.value }); }}
-                placeholder="Course / Degree"
-                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-              />
-              <input
-                value={filters.branch}
-                onChange={(e) => { setPage(1); setFilters({ ...filters, branch: e.target.value }); }}
-                placeholder="Branch / Dept"
-                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-              />
-              <select
-                value={filters.country}
-                onChange={(e) => { setPage(1); setFilters({ ...filters, country: e.target.value, state: '' }); }}
-                className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-              >
-                <option value="">All Countries</option>
-                {COUNTRIES.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
-              </select>
-              {selectedCountry ? (
-                <select
-                  value={filters.state}
-                  onChange={(e) => { setPage(1); setFilters({ ...filters, state: e.target.value }); }}
-                  className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+            {myCollege && filters.college !== myCollege && (
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => selectInstitution(myCollege)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 font-medium transition"
                 >
-                  <option value="">All States</option>
-                  {selectedCountry.states.map((st) => <option key={st} value={st}>{st}</option>)}
-                </select>
-              ) : (
+                  <Building2 className="w-3 h-3" /> Filter by my college: {myCollege}
+                </button>
+              </div>
+            )}
+
+            {showMoreFilters && (
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <input
-                  value={filters.state}
-                  onChange={(e) => { setPage(1); setFilters({ ...filters, state: e.target.value }); }}
-                  placeholder="State / Province"
+                  value={filters.branch}
+                  onChange={(e) => { setPage(1); setFilters({ ...filters, branch: e.target.value }); }}
+                  placeholder="Branch / Department (e.g. CSE)"
                   className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
                 />
-              )}
-              <select
-                value={filters.role}
-                onChange={(e) => { setPage(1); setFilters({ ...filters, role: e.target.value }); }}
-                className="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
-              >
-                <option value="">All Roles</option>
-                <option value="student">Students</option>
-                <option value="helper">Peer Helpers</option>
-              </select>
-              <button
-                type="button"
-                onClick={clearAllFilters}
-                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center justify-center gap-1.5"
-              >
-                <RotateCcw className="w-3.5 h-3.5" /> Clear All
-              </button>
-            </div>
+                <input
+                  value={filters.course}
+                  onChange={(e) => { setPage(1); setFilters({ ...filters, course: e.target.value }); }}
+                  placeholder="Course / Degree (e.g. B.Tech)"
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                />
+                <input
+                  value={filters.year}
+                  onChange={(e) => { setPage(1); setFilters({ ...filters, year: e.target.value }); }}
+                  placeholder="Academic Year (e.g. 2nd Year)"
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                />
+              </div>
+            )}
           </div>
 
           {loading ? (
@@ -434,9 +448,13 @@ export const CommunityPage: React.FC<{ onChallengeSuccess?: (msg: string) => voi
                     <div>
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-3">
-                          <div className="w-11 h-11 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-bold">
-                            {m.full_name.slice(0, 2).toUpperCase()}
-                          </div>
+                          {m.avatar_url ? (
+                            <img src={m.avatar_url} alt={m.full_name} className="w-11 h-11 rounded-full object-cover border border-slate-200 dark:border-slate-700" />
+                          ) : (
+                            <div className="w-11 h-11 rounded-full bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-bold">
+                              {m.full_name.slice(0, 2).toUpperCase()}
+                            </div>
+                          )}
                           <div>
                             <div className="flex items-center gap-2 flex-wrap">
                               <h3 className="font-semibold">{m.full_name}</h3>

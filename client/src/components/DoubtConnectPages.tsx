@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   PlusCircle,
   Upload,
@@ -15,8 +15,17 @@ import {
   MessageCircle,
   Flag,
   Edit3,
+  Copy,
+  Check,
+  RotateCcw,
+  Bot,
+  User as UserIcon,
 } from 'lucide-react';
 import { apiFetch, User } from '../api';
+
+const MarkdownRenderer = lazy(() =>
+  import('./MarkdownRenderer').then((m) => ({ default: m.MarkdownRenderer }))
+);
 
 const SUBJECTS = [
   'Data Structures & Algorithms',
@@ -858,6 +867,14 @@ export const AiBuddyPage: React.FC<{
   const [history, setHistory] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const PROMPT_SUGGESTIONS = [
+    'Explain Binary Search with time complexity & dry run',
+    'Compare BFS vs DFS in a structured table',
+    'Derive Bayes Theorem step-by-step with an example',
+    'Write QuickSort in Python with edge cases',
+  ];
 
   // Smart Solver state
   const [solveQ, setSolveQ] = useState('');
@@ -911,6 +928,41 @@ export const AiBuddyPage: React.FC<{
       setError(err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const regenerate = async (item: any) => {
+    if (loading || !item?.prompt) return;
+    setError('');
+    setLoading(true);
+    try {
+      const res = await apiFetch<any>('/api/ai/buddy', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: item.mode || mode,
+          subject,
+          topic,
+          stuckPoint,
+          prompt: item.prompt,
+          language,
+        }),
+      });
+      setHistory((prev) => [{ id: res.id, mode: item.mode || mode, prompt: item.prompt, response: res.response, provider: res.provider }, ...prev]);
+      if (res.unlocked?.length) onBadgesUnlocked(res.unlocked);
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const copyResponse = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1800);
+    } catch {
+      // Clipboard unavailable
     }
   };
 
@@ -1032,27 +1084,105 @@ export const AiBuddyPage: React.FC<{
             ))}
           </div>
 
-          <form onSubmit={ask} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+          <form onSubmit={ask} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 shadow-sm">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
-              <input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="Topic (e.g. Binary Search)" className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+              <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30" />
+              <input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="Topic (e.g. Binary Search)" className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30" />
             </div>
-            <input value={stuckPoint} onChange={(e) => setStuckPoint(e.target.value)} placeholder="Where exactly are you stuck? (optional)" className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
-            <textarea rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Ask a question or follow-up..." className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
-            <button type="submit" disabled={loading} className="px-5 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold disabled:opacity-60">
-              {loading ? 'Thinking...' : 'Ask AI Study Buddy'}
-            </button>
+            <input value={stuckPoint} onChange={(e) => setStuckPoint(e.target.value)} placeholder="Where exactly are you stuck? (optional)" className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30" />
+            <textarea rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Ask a question or follow-up..." className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/30" />
+            <div className="flex flex-wrap gap-1.5">
+              {PROMPT_SUGGESTIONS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setPrompt(s)}
+                  className="text-xs px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 text-slate-600 dark:text-slate-300 hover:text-indigo-700 dark:hover:text-indigo-300 border border-slate-200/80 dark:border-slate-700 transition"
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <button type="submit" disabled={loading || !prompt.trim()} className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold disabled:opacity-60 transition inline-flex items-center gap-2">
+                <Sparkles className="w-4 h-4" />
+                {loading ? 'Thinking...' : 'Ask AI Study Buddy'}
+              </button>
+              <span className="text-[11px] text-slate-400">Supports Markdown, LaTeX math &amp; code highlighting</span>
+            </div>
           </form>
 
-          <div className="space-y-3">
-            {history.map((h) => (
-              <div key={h.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
-                <div className="flex justify-between text-xs text-slate-400">
-                  <span className="uppercase font-semibold text-indigo-600">{String(h.mode || '').replace(/_/g, ' ')}</span>
-                  <span>{h.provider}</span>
+          {loading && (
+            <div className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/60 rounded-2xl p-4 flex items-center gap-3 shadow-sm">
+              <div className="w-8 h-8 rounded-xl bg-indigo-100 dark:bg-indigo-950 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+                <Bot className="w-4 h-4 animate-pulse" />
+              </div>
+              <div className="space-y-1 flex-1">
+                <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">AI Study Buddy is crafting your explanation...</p>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-bounce" style={{ animationDelay: '0ms' }} />
+                  <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-bounce" style={{ animationDelay: '150ms' }} />
+                  <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-bounce" style={{ animationDelay: '300ms' }} />
                 </div>
-                <p className="text-sm font-medium">{h.prompt}</p>
-                <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl">{h.response}</p>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-4">
+            {history.length === 0 && !loading && (
+              <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-8 text-center space-y-2">
+                <Bot className="w-8 h-8 text-indigo-500 mx-auto" />
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">Ready to help you master any concept</p>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">Pick a study mode above or click one of the suggested prompts to get structured explanations, formulas, and code examples.</p>
+              </div>
+            )}
+            {history.map((h) => (
+              <div key={h.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 uppercase font-semibold tracking-wide text-[11px]">
+                      {String(h.mode || '').replace(/_/g, ' ')}
+                    </span>
+                    <span className="text-[11px]">{h.provider}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => copyResponse(String(h.id), String(h.response || ''))}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition text-[11px] font-medium"
+                    >
+                      {copiedId === String(h.id) ? <><Check className="w-3 h-3 text-emerald-500" /> Copied</> : <><Copy className="w-3 h-3" /> Copy</>}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => regenerate(h)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition text-[11px] font-medium disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3 h-3" /> Regenerate
+                    </button>
+                  </div>
+                </div>
+
+                {/* User Message */}
+                <div className="flex justify-end">
+                  <div className="max-w-[90%] sm:max-w-[80%] flex items-start gap-2.5 bg-indigo-600 text-white px-4 py-2.5 rounded-2xl rounded-tr-sm shadow-sm">
+                    <p className="text-sm font-medium leading-relaxed whitespace-pre-wrap">{h.prompt}</p>
+                    <UserIcon className="w-4 h-4 shrink-0 mt-0.5 opacity-80" />
+                  </div>
+                </div>
+
+                {/* AI Response */}
+                <div className="flex items-start gap-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 p-4 rounded-2xl rounded-tl-sm">
+                  <div className="w-7 h-7 rounded-lg bg-indigo-100 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 mt-0.5">
+                    <Bot className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <Suspense fallback={<div className="h-12 rounded-xl bg-slate-200/70 dark:bg-slate-700/50 animate-pulse" />}>
+                      <MarkdownRenderer content={String(h.response || '')} />
+                    </Suspense>
+                  </div>
+                </div>
               </div>
             ))}
           </div>

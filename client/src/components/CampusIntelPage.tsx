@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { SkeletonList } from './MotionPrimitives';
 import {
   FileSearch,
   UploadCloud,
@@ -584,8 +585,8 @@ export const CampusIntelPage: React.FC = () => {
         </div>
 
         {loadingDocs ? (
-          <div className="p-8 flex justify-center">
-            <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
+          <div className="p-4">
+            <SkeletonList count={3} />
           </div>
         ) : documents.length === 0 ? (
           <p className="p-8 text-center text-sm text-slate-500">No analyzed notices yet. Upload a PDF/image or paste notice text to get started.</p>

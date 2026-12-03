@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   PlusCircle,
@@ -22,16 +22,33 @@ import {
   ArrowRight,
   ShieldAlert,
   FileSearch,
+  ClipboardCheck,
+  Compass,
 } from 'lucide-react';
 import { apiFetch, Gamification, User, UserProfile } from './api';
-import { ForgotPasswordPage, LoginPage, RegisterPage } from './components/AuthPages';
-import { CommunityPage } from './components/CommunityPage';
-import { BrainGymPage } from './components/BrainGymPage';
-import { CampusIntelPage } from './components/CampusIntelPage';
-import { AiBuddyPage, AskDoubtPage, DoubtsListAndDetailPage } from './components/DoubtConnectPages';
-import { AchievementsAndLeaderboardsPage } from './components/GamificationPages';
-import { AboutPage, PrivacyPolicyPage, TermsPage } from './components/LegalPages';
-import { MessagesPage, MyLearningPage, NotificationsPage, ProfileAndSettingsPage } from './components/LearningAndSettingsPages';
+import type { TourStatus, WhatsNewConfig } from './components/ProductTour';
+import { DoubtConnectLoader, PageTransition, SkeletonCard, SkeletonList } from './components/MotionPrimitives';
+
+const ForgotPasswordPage = lazy(() => import('./components/AuthPages').then((m) => ({ default: m.ForgotPasswordPage })));
+const LoginPage = lazy(() => import('./components/AuthPages').then((m) => ({ default: m.LoginPage })));
+const RegisterPage = lazy(() => import('./components/AuthPages').then((m) => ({ default: m.RegisterPage })));
+const CommunityPage = lazy(() => import('./components/CommunityPage').then((m) => ({ default: m.CommunityPage })));
+const BrainGymPage = lazy(() => import('./components/BrainGymPage').then((m) => ({ default: m.BrainGymPage })));
+const CampusIntelPage = lazy(() => import('./components/CampusIntelPage').then((m) => ({ default: m.CampusIntelPage })));
+const QuizzesPage = lazy(() => import('./components/QuizzesPage').then((m) => ({ default: m.QuizzesPage })));
+const AiBuddyPage = lazy(() => import('./components/DoubtConnectPages').then((m) => ({ default: m.AiBuddyPage })));
+const AskDoubtPage = lazy(() => import('./components/DoubtConnectPages').then((m) => ({ default: m.AskDoubtPage })));
+const DoubtsListAndDetailPage = lazy(() => import('./components/DoubtConnectPages').then((m) => ({ default: m.DoubtsListAndDetailPage })));
+const AchievementsAndLeaderboardsPage = lazy(() => import('./components/GamificationPages').then((m) => ({ default: m.AchievementsAndLeaderboardsPage })));
+const AboutPage = lazy(() => import('./components/LegalPages').then((m) => ({ default: m.AboutPage })));
+const PrivacyPolicyPage = lazy(() => import('./components/LegalPages').then((m) => ({ default: m.PrivacyPolicyPage })));
+const TermsPage = lazy(() => import('./components/LegalPages').then((m) => ({ default: m.TermsPage })));
+const MessagesPage = lazy(() => import('./components/LearningAndSettingsPages').then((m) => ({ default: m.MessagesPage })));
+const MyLearningPage = lazy(() => import('./components/LearningAndSettingsPages').then((m) => ({ default: m.MyLearningPage })));
+const NotificationsPage = lazy(() => import('./components/LearningAndSettingsPages').then((m) => ({ default: m.NotificationsPage })));
+const ProfileAndSettingsPage = lazy(() => import('./components/LearningAndSettingsPages').then((m) => ({ default: m.ProfileAndSettingsPage })));
+const LandingPage = lazy(() => import('./components/LandingPage').then((m) => ({ default: m.LandingPage })));
+const ProductTour = lazy(() => import('./components/ProductTour').then((m) => ({ default: m.ProductTour })));
 
 type Route =
   | '/'
@@ -49,6 +66,7 @@ type Route =
   | '/community'
   | '/ai-buddy'
   | '/campus-intel'
+  | '/quizzes'
   | '/brain-gym'
   | '/learning'
   | '/messages'
@@ -69,6 +87,12 @@ export function App() {
   const [selectedDoubtId, setSelectedDoubtId] = useState<string | null>(null);
   const [unlockedToast, setUnlockedToast] = useState<any | null>(null);
   const [lastWsMessage, setLastWsMessage] = useState<any>(null);
+  const [lastWsDirect, setLastWsDirect] = useState<any>(null);
+  const [lastWsNotif, setLastWsNotif] = useState<any>(null);
+  const [activeChatPeerId, setActiveChatPeerId] = useState<string | null>(null);
+  const [tourStatus, setTourStatus] = useState<TourStatus | null>(null);
+  const [whatsNewConfig, setWhatsNewConfig] = useState<WhatsNewConfig | null>(null);
+  const [activeTour, setActiveTour] = useState<'onboarding' | 'whats_new' | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -89,11 +113,33 @@ export function App() {
 
   const loadMe = async () => {
     try {
-      const res = await apiFetch<{ user: User | null; profile?: UserProfile; gamification?: Gamification; unreadNotifications?: number }>('/api/auth/me');
+      const res = await apiFetch<{
+        user: User | null;
+        profile?: UserProfile;
+        gamification?: Gamification;
+        unreadNotifications?: number;
+        releaseLogout?: boolean;
+        tour?: TourStatus | null;
+        whatsNew?: WhatsNewConfig | null;
+      }>('/api/auth/me');
       setUser(res.user);
       setProfile(res.profile || null);
       setGamification(res.gamification || null);
       setUnread(res.unreadNotifications || 0);
+      setTourStatus(res.tour || null);
+      setWhatsNewConfig(res.whatsNew || null);
+      if (res.user && res.tour) {
+        if (!res.tour.onboarding_completed && !res.tour.onboarding_skipped) {
+          setActiveTour('onboarding');
+        } else if (res.whatsNew?.version && res.tour.last_seen_whats_new_version !== res.whatsNew.version) {
+          setActiveTour('whats_new');
+        }
+      } else if (!res.user) {
+        setActiveTour(null);
+      }
+      if (res.releaseLogout && !window.location.pathname.startsWith('/login')) {
+        navigate('/login?reason=release_updated');
+      }
     } catch {
       setUser(null);
     } finally {
@@ -103,6 +149,14 @@ export function App() {
 
   useEffect(() => {
     loadMe();
+    const onReleaseLogout = () => {
+      setUser(null);
+      if (!window.location.pathname.startsWith('/login')) {
+        navigate('/login?reason=release_updated');
+      }
+    };
+    window.addEventListener('dc:release-logout', onReleaseLogout);
+    return () => window.removeEventListener('dc:release-logout', onReleaseLogout);
   }, []);
 
   useEffect(() => {
@@ -112,13 +166,26 @@ export function App() {
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (msg.event === 'notification') setUnread((u) => u + 1);
+        if (msg.event === 'notification') {
+          setUnread(typeof msg.data?.unreadCount === 'number' ? msg.data.unreadCount : (u) => u + 1);
+          setLastWsNotif(msg.data);
+        }
+        if (msg.event === 'notifications_updated' && typeof msg.data?.unreadCount === 'number') {
+          setUnread(msg.data.unreadCount);
+        }
         if (msg.event === 'badge_unlocked') {
           setUnlockedToast(msg.data.badge);
           loadMe();
         }
         if (msg.event === 'chat_message') setLastWsMessage(msg.data);
+        if (msg.event === 'direct_message') setLastWsDirect(msg.data);
       } catch {}
+    };
+    ws.onclose = (ev) => {
+      if (ev.reason === 'RELEASE_UPDATED') {
+        setUser(null);
+        navigate('/login?reason=release_updated');
+      }
     };
     return () => ws.close();
   }, [user?.id]);
@@ -137,94 +204,60 @@ export function App() {
   };
 
   if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-        <div className="w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
-  }
-
-  // Public legal & info routes
-  if (route === '/privacy') {
-    return <PrivacyPolicyPage navigate={navigate} />;
-  }
-  if (route === '/terms') {
-    return <TermsPage navigate={navigate} />;
-  }
-  if (route === '/about') {
-    return <AboutPage navigate={navigate} />;
+    return <DoubtConnectLoader label="Loading your DoubtConnect workspace..." />;
   }
 
   // Public auth routes
-  if (route === '/login') {
-    return <LoginPage onSuccess={() => { loadMe(); navigate('/dashboard'); }} navigate={navigate} />;
+  const currentPathOnly = route.split('?')[0];
+  if (currentPathOnly === '/privacy') {
+    return (
+      <Suspense fallback={<DoubtConnectLoader />}>
+        <PrivacyPolicyPage navigate={navigate} />
+      </Suspense>
+    );
   }
-  if (route === '/register') {
-    return <RegisterPage onSuccess={() => { loadMe(); navigate('/dashboard'); }} navigate={navigate} />;
+  if (currentPathOnly === '/terms') {
+    return (
+      <Suspense fallback={<DoubtConnectLoader />}>
+        <TermsPage navigate={navigate} />
+      </Suspense>
+    );
   }
-  if (route === '/forgot-password' || route === '/reset-password') {
-    return <ForgotPasswordPage navigate={navigate} />;
+  if (currentPathOnly === '/about') {
+    return (
+      <Suspense fallback={<DoubtConnectLoader />}>
+        <AboutPage navigate={navigate} />
+      </Suspense>
+    );
+  }
+  if (currentPathOnly === '/login') {
+    return (
+      <Suspense fallback={<DoubtConnectLoader />}>
+        <LoginPage onSuccess={() => { loadMe(); navigate('/dashboard'); }} navigate={navigate} />
+      </Suspense>
+    );
+  }
+  if (currentPathOnly === '/register') {
+    return (
+      <Suspense fallback={<DoubtConnectLoader />}>
+        <RegisterPage onSuccess={() => { loadMe(); navigate('/dashboard'); }} navigate={navigate} />
+      </Suspense>
+    );
+  }
+  if (currentPathOnly === '/forgot-password' || currentPathOnly === '/reset-password') {
+    return (
+      <Suspense fallback={<DoubtConnectLoader />}>
+        <ForgotPasswordPage navigate={navigate} />
+      </Suspense>
+    );
   }
 
   // Guest Landing Page
   if (!user) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-        <header className="max-w-6xl mx-auto px-6 py-5 flex items-center justify-between">
-          <span className="text-2xl font-bold tracking-tight">Doubt<span className="text-indigo-600">Connect</span></span>
-          <div className="flex items-center gap-3">
-            <button onClick={() => setDark(!dark)} className="p-2 rounded-xl border border-slate-200 dark:border-slate-800">
-              {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-            <button onClick={() => window.location.assign('/login')} className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-semibold">
-              Log in
-            </button>
-            <button onClick={() => navigate('/register')} className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold">
-              Get Started
-            </button>
-          </div>
-        </header>
-
-        <main className="max-w-6xl mx-auto px-6 py-16 grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
-          <div className="space-y-6">
-            <span className="inline-block px-3 py-1 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-xs font-semibold uppercase tracking-wider">
-              P23 · Stuck at Question Three
-            </span>
-            <h1 className="text-4xl sm:text-5xl font-extrabold leading-tight">
-              Solve doubts with <span className="text-indigo-600 dark:text-indigo-400">your college peers</span>, AI Study Buddy & Brain Gym.
-            </h1>
-            <p className="text-lg text-slate-600 dark:text-slate-400">
-              Connect with classmates who master the exact topic, get guided hints without spoilers, and earn XP, reputation, and rare badges.
-            </p>
-            <div className="flex flex-wrap gap-3">
-              <button onClick={() => navigate('/register')} className="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center gap-2">
-                Create Student Account <ArrowRight className="w-4 h-4" />
-              </button>
-              <button onClick={() => window.location.assign('/login')} className="px-6 py-3 rounded-xl border border-slate-300 dark:border-slate-700 font-semibold">
-                Sign in
-              </button>
-            </div>
-          </div>
-          <div className="rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-2xl bg-white dark:bg-slate-900 p-4">
-            <img src="/why-it-exists.jpg" alt="Students collaborating on DoubtConnect" className="w-full rounded-2xl object-cover" />
-          </div>
-        </main>
-
-        <footer className="max-w-6xl mx-auto px-6 py-8 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-slate-500 dark:text-slate-400">
-          <span>© {new Date().getFullYear()} DoubtConnect · Student Peer-Learning Platform</span>
-          <div className="flex items-center gap-5">
-            <button type="button" onClick={() => navigate('/about')} className="hover:text-indigo-600 dark:hover:text-indigo-400">
-              About
-            </button>
-            <button type="button" onClick={() => navigate('/privacy')} className="hover:text-indigo-600 dark:hover:text-indigo-400">
-              Privacy Policy
-            </button>
-            <button type="button" onClick={() => navigate('/terms')} className="hover:text-indigo-600 dark:hover:text-indigo-400">
-              Terms & Conditions
-            </button>
-          </div>
-        </footer>
-      </div>
+      <Suspense fallback={<DoubtConnectLoader />}>
+        <LandingPage dark={dark} setDark={setDark} navigate={navigate} />
+      </Suspense>
     );
   }
 
@@ -236,6 +269,7 @@ export function App() {
     { id: '/community', label: 'College Community', icon: Building2 },
     { id: '/ai-buddy', label: 'AI Study Buddy', icon: Sparkles },
     { id: '/campus-intel', label: 'Campus Intel', icon: FileSearch },
+    { id: '/quizzes', label: 'Quizzes & Tests', icon: ClipboardCheck },
     { id: '/brain-gym', label: 'Brain Gym', icon: Brain },
     { id: '/learning', label: 'My Learning', icon: BookOpen },
     { id: '/messages', label: 'Messages', icon: MessageSquare },
@@ -263,6 +297,7 @@ export function App() {
             return (
               <button
                 key={item.id}
+                data-tour={`nav-${item.id.slice(1)}`}
                 onClick={() => { setSelectedDoubtId(null); navigate(item.id); }}
                 className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition ${
                   active ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -276,6 +311,16 @@ export function App() {
         </nav>
 
         <div className="p-3 border-t border-slate-100 dark:border-slate-800 space-y-1">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileOpen(false);
+              setActiveTour('onboarding');
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Compass className="w-4 h-4" /> Product Tour
+          </button>
           <button onClick={() => setDark(!dark)} className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
             {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />} {dark ? 'Light Mode' : 'Dark Mode'}
           </button>
@@ -303,23 +348,58 @@ export function App() {
         )}
 
         <main className="flex-1 p-6 max-w-6xl w-full mx-auto">
+          <PageTransition routeKey={currentPath}>
+          <Suspense fallback={<SkeletonList count={3} />}>
           {currentPath === '/dashboard' && (
-            <DashboardHome user={user} profile={profile} gamification={gamification} navigate={navigate} />
+            <DashboardHome
+              user={user}
+              profile={profile}
+              gamification={gamification}
+              unreadNotifs={unread}
+              navigate={navigate}
+              onOpenDoubt={(id) => {
+                setSelectedDoubtId(id);
+                navigate('/helpers');
+              }}
+            />
           )}
           {currentPath === '/ask' && <AskDoubtPage onPosted={(id) => { setSelectedDoubtId(id); navigate('/helpers'); }} />}
           {currentPath === '/helpers' && (
             <DoubtsListAndDetailPage user={user} selectedDoubtId={selectedDoubtId} onSelectDoubt={setSelectedDoubtId} onBadgesUnlocked={handleBadges} lastWsMessage={lastWsMessage} />
           )}
-          {currentPath === '/community' && <CommunityPage />}
+          {currentPath === '/community' && (
+            <CommunityPage
+              myCollege={profile?.college_name || profile?.university_name || profile?.school_name || ''}
+            />
+          )}
           {currentPath === '/ai-buddy' && <AiBuddyPage onBadgesUnlocked={handleBadges} />}
           {currentPath === '/campus-intel' && <CampusIntelPage />}
+          {currentPath === '/quizzes' && <QuizzesPage />}
           {currentPath === '/brain-gym' && <BrainGymPage onBadgesUnlocked={handleBadges} />}
           {currentPath === '/learning' && <MyLearningPage onBadgesUnlocked={handleBadges} />}
-          {currentPath === '/messages' && <MessagesPage user={user} />}
-          {currentPath === '/notifications' && <NotificationsPage onRead={() => setUnread(0)} />}
+          {currentPath === '/messages' && (
+            <MessagesPage
+              user={user}
+              initialPeerId={activeChatPeerId}
+              lastWsDirect={lastWsDirect}
+              onInboxChanged={loadMe}
+            />
+          )}
+          {currentPath === '/notifications' && (
+            <NotificationsPage
+              onRead={loadMe}
+              lastWsNotification={lastWsNotif}
+              onOpenChat={(peerId) => {
+                setActiveChatPeerId(peerId);
+                navigate('/messages');
+              }}
+            />
+          )}
           {currentPath === '/achievements' && <AchievementsAndLeaderboardsPage />}
           {currentPath === '/profile' && <ProfileAndSettingsPage mode="profile" user={user} profile={profile} gamification={gamification} onUpdated={loadMe} />}
           {currentPath === '/settings' && <ProfileAndSettingsPage mode="settings" user={user} profile={profile} gamification={gamification} onUpdated={loadMe} />}
+          </Suspense>
+          </PageTransition>
         </main>
       </div>
 
@@ -337,6 +417,47 @@ export function App() {
           <button onClick={() => setUnlockedToast(null)} className="text-slate-400 hover:text-slate-600"><X className="w-4 h-4" /></button>
         </div>
       )}
+
+      {/* Interactive Product Tour (Onboarding or What's New) */}
+      {activeTour && (
+        <Suspense fallback={null}>
+        <ProductTour
+          mode={activeTour}
+          whatsNew={whatsNewConfig}
+          initialStep={activeTour === 'onboarding' ? (tourStatus?.onboarding_step || 0) : 0}
+          currentPath={currentPath}
+          navigate={navigate}
+          onStepChange={(stepIdx) => {
+            if (activeTour === 'onboarding') {
+              apiFetch('/api/learning/tour', {
+                method: 'POST',
+                body: JSON.stringify({ action: 'step_onboarding', step: stepIdx }),
+              }).catch(() => {});
+            }
+          }}
+          onComplete={() => {
+            const action = activeTour === 'onboarding' ? 'complete_onboarding' : 'complete_whats_new';
+            setActiveTour(null);
+            apiFetch<{ tour: TourStatus }>('/api/learning/tour', {
+              method: 'POST',
+              body: JSON.stringify({ action, version: whatsNewConfig?.version }),
+            })
+              .then((r) => setTourStatus(r.tour))
+              .catch(() => {});
+          }}
+          onSkip={() => {
+            const action = activeTour === 'onboarding' ? 'skip_onboarding' : 'skip_whats_new';
+            setActiveTour(null);
+            apiFetch<{ tour: TourStatus }>('/api/learning/tour', {
+              method: 'POST',
+              body: JSON.stringify({ action, version: whatsNewConfig?.version }),
+            })
+              .then((r) => setTourStatus(r.tour))
+              .catch(() => {});
+          }}
+        />
+        </Suspense>
+      )}
     </div>
   );
 }
@@ -345,63 +466,286 @@ const DashboardHome: React.FC<{
   user: User;
   profile: UserProfile | null;
   gamification: Gamification | null;
+  unreadNotifs: number;
   navigate: (p: string) => void;
-}> = ({ user, profile, gamification, navigate }) => {
+  onOpenDoubt: (id: string) => void;
+}> = ({ user, profile, gamification, unreadNotifs, navigate, onOpenDoubt }) => {
+  const [loadingData, setLoadingData] = useState(true);
+  const [recentDoubts, setRecentDoubts] = useState<any[]>([]);
+  const [quizzes, setQuizzes] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<any[]>([]);
+  const [badges, setBadges] = useState<any[]>([]);
+  const [unreadMessages, setUnreadMessages] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const loadDashboard = async () => {
+      setLoadingData(true);
+      const [doubtsRes, quizzesRes, notifsRes, badgesRes, inboxRes] = await Promise.allSettled([
+        apiFetch<{ doubts: any[] }>('/api/doubts'),
+        apiFetch<{ quizzes: any[] }>('/api/quizzes'),
+        apiFetch<{ notifications: any[] }>('/api/learning/notifications?limit=4'),
+        apiFetch<{ badges?: any[]; unlocked?: any[] }>('/api/gamification/badges'),
+        apiFetch<{ conversations?: any[] }>('/api/doubts/direct/inbox'),
+      ]);
+      if (!active) return;
+      if (doubtsRes.status === 'fulfilled') setRecentDoubts(doubtsRes.value.doubts || []);
+      if (quizzesRes.status === 'fulfilled') setQuizzes(quizzesRes.value.quizzes || []);
+      if (notifsRes.status === 'fulfilled') setNotifications(notifsRes.value.notifications || []);
+      if (badgesRes.status === 'fulfilled') {
+        const list = badgesRes.value.unlocked || (badgesRes.value.badges || []).filter((b: any) => b.unlocked);
+        setBadges(list.slice(0, 3));
+      }
+      if (inboxRes.status === 'fulfilled') {
+        const convos = inboxRes.value.conversations || [];
+        const totalUnread = convos.reduce((sum: number, c: any) => sum + Number(c.unread_count || 0), 0);
+        setUnreadMessages(totalUnread);
+      }
+      setLoadingData(false);
+    };
+    loadDashboard();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const xp = gamification?.xp || 0;
+  const level = gamification?.level || 1;
+  const levelProgress = Math.min(100, xp % 100);
+  const openDoubts = recentDoubts.filter((d) => d.status !== 'resolved');
+
   return (
     <div className="space-y-6">
-      <div className="rounded-3xl bg-gradient-to-r from-indigo-600 via-violet-600 to-indigo-700 text-white p-7 flex flex-wrap items-center justify-between gap-4 shadow-lg">
+      {/* Welcome Banner */}
+      <div className="rounded-3xl bg-gradient-to-r from-indigo-600 via-violet-600 to-indigo-700 text-white p-7 flex flex-wrap items-center justify-between gap-4 shadow-sm">
         <div>
-          <p className="text-xs uppercase tracking-wider opacity-80">Level {gamification?.level || 1} · {gamification?.title || 'Curious Learner'}</p>
+          <p className="text-xs uppercase tracking-wider opacity-85 font-semibold">
+            Level {level} · {gamification?.title || 'Curious Learner'}
+          </p>
           <h1 className="text-2xl sm:text-3xl font-bold mt-1">Welcome back, {user.full_name.split(' ')[0]}!</h1>
-          <p className="text-sm opacity-85 mt-1">{profile?.college_name || 'Set your college in Profile'} · {profile?.course || 'Student'}</p>
+          <p className="text-sm opacity-90 mt-1">
+            {profile?.college_name || 'Set your college in Profile'} · {profile?.course || 'Student'}
+          </p>
         </div>
-        <div className="flex gap-2.5">
-          <button onClick={() => navigate('/ask')} className="px-4 py-2.5 rounded-xl bg-white text-indigo-700 font-semibold text-sm">
+        <div className="flex flex-wrap gap-2.5">
+          <button
+            type="button"
+            onClick={() => navigate('/ask')}
+            className="px-4 py-2.5 rounded-xl bg-white text-indigo-700 hover:bg-indigo-50 font-semibold text-sm transition"
+          >
             + Ask a Doubt
           </button>
-          <button onClick={() => navigate('/campus-intel')} className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-sm">
+          <button
+            type="button"
+            onClick={() => navigate('/ai-buddy')}
+            className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-sm transition"
+          >
+            AI Study Buddy
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/campus-intel')}
+            className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-sm transition"
+          >
             Campus Intel
           </button>
-          <button onClick={() => navigate('/brain-gym')} className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-sm">
-            Play Brain Gym
-          </button>
         </div>
       </div>
 
+      {/* Key Metrics & Learning Activity */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
-          <p className="text-xs text-slate-500">XP Points</p>
-          <p className="text-2xl font-bold mt-1">{gamification?.xp || 0}</p>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
+          <p className="text-xs text-slate-500">XP &amp; Level Progress</p>
+          <p className="text-2xl font-bold">{xp} XP</p>
+          <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div className="h-full bg-indigo-600 rounded-full transition-all" style={{ width: `${levelProgress}%` }} />
+          </div>
+          <p className="text-[11px] text-slate-400">{100 - levelProgress} XP to Level {level + 1}</p>
         </div>
+
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
-          <p className="text-xs text-slate-500">Reputation</p>
+          <p className="text-xs text-slate-500">Reputation &amp; Solved</p>
           <p className="text-2xl font-bold mt-1">{gamification?.reputation || 0}</p>
+          <p className="text-[11px] text-slate-400 mt-1">{gamification?.doubts_solved || 0} doubts solved</p>
         </div>
+
+        <button
+          type="button"
+          onClick={() => navigate('/messages')}
+          className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-400 rounded-2xl p-4 transition"
+        >
+          <p className="text-xs text-slate-500 flex items-center gap-1">
+            <MessageSquare className="w-3.5 h-3.5 text-indigo-500" /> Unread Messages
+          </p>
+          <p className="text-2xl font-bold mt-1">{unreadMessages}</p>
+          <p className="text-[11px] text-indigo-600 dark:text-indigo-400 mt-1">Open direct inbox →</p>
+        </button>
+
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
-          <p className="text-xs text-slate-500 flex items-center gap-1"><Flame className="w-3.5 h-3.5 text-orange-500" /> Daily Streak</p>
+          <p className="text-xs text-slate-500 flex items-center gap-1">
+            <Flame className="w-3.5 h-3.5 text-orange-500" /> Daily Streak
+          </p>
           <p className="text-2xl font-bold mt-1">{gamification?.streak_days || 0} days</p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
-          <p className="text-xs text-slate-500">Doubts Solved</p>
-          <p className="text-2xl font-bold mt-1">{gamification?.doubts_solved || 0}</p>
+          <p className="text-[11px] text-slate-400 mt-1">{unreadNotifs} unread notifications</p>
         </div>
       </div>
 
+      {/* Real-Data Grid: Pending Doubts, Quizzes, Notifications */}
+      {loadingData ? (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <SkeletonCard lines={4} />
+          <SkeletonCard lines={4} />
+          <SkeletonCard lines={4} />
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          {/* Open / Pending Doubts */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between space-y-4">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-sm flex items-center gap-2">
+                  <Users className="w-4 h-4 text-indigo-600" /> Open Doubts ({openDoubts.length})
+                </h2>
+                <button type="button" onClick={() => navigate('/helpers')} className="text-xs text-indigo-600 hover:underline font-medium">
+                  View all
+                </button>
+              </div>
+              {openDoubts.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                  No open doubts right now. Ask a question or check back soon!
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {openDoubts.slice(0, 3).map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => onOpenDoubt(d.id)}
+                      className="w-full text-left p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40 border border-slate-200/70 dark:border-slate-700/70 transition"
+                    >
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 line-clamp-1">{d.title}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">{d.subject} · {d.answer_count || 0} answers</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/ask')}
+              className="w-full py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition"
+            >
+              + Post a New Doubt
+            </button>
+          </div>
+
+          {/* Upcoming / Available Quizzes */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between space-y-4">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-sm flex items-center gap-2">
+                  <ClipboardCheck className="w-4 h-4 text-violet-600" /> Quizzes ({quizzes.length})
+                </h2>
+                <button type="button" onClick={() => navigate('/quizzes')} className="text-xs text-indigo-600 hover:underline font-medium">
+                  Open Quizzes
+                </button>
+              </div>
+              {quizzes.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                  No quizzes available yet. Create one or check back later.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {quizzes.slice(0, 3).map((q) => (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => navigate('/quizzes')}
+                      className="w-full text-left p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40 border border-slate-200/70 dark:border-slate-700/70 transition"
+                    >
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 line-clamp-1">{q.title}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">{q.subject || 'General'} · {q.question_count || q.questions?.length || 0} questions</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/brain-gym')}
+              className="w-full py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition"
+            >
+              Play Brain Gym Drill
+            </button>
+          </div>
+
+          {/* Notifications & Achievements */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between space-y-4">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-sm flex items-center gap-2">
+                  <Bell className="w-4 h-4 text-amber-500" /> Recent Activity
+                </h2>
+                <button type="button" onClick={() => navigate('/notifications')} className="text-xs text-indigo-600 hover:underline font-medium">
+                  Notification Centre
+                </button>
+              </div>
+              {notifications.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                  You&apos;re all caught up! No recent notifications.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {notifications.slice(0, 3).map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      onClick={() => navigate('/notifications')}
+                      className="w-full text-left p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40 border border-slate-200/70 dark:border-slate-700/70 transition"
+                    >
+                      <p className="text-xs font-medium text-slate-800 dark:text-slate-100 line-clamp-1">{n.title || n.message}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">{n.is_read ? 'Read' : 'Unread'}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {badges.length > 0 && (
+                <div className="pt-1 flex flex-wrap gap-1.5">
+                  {badges.map((b: any) => (
+                    <span key={b.id || b.name} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/60">
+                      <Award className="w-3 h-3" /> {b.name}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/achievements')}
+              className="w-full py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition"
+            >
+              View Badges &amp; Leaderboard
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Recommended Actions */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <button onClick={() => navigate('/community')} className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 hover:border-indigo-400 transition">
+        <button type="button" onClick={() => navigate('/community')} className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 hover:border-indigo-400 transition">
           <Building2 className="w-6 h-6 text-indigo-600 mb-2" />
           <h3 className="font-bold">College Community</h3>
           <p className="text-xs text-slate-500 mt-1">Discover classmates and subject helpers from your campus.</p>
         </button>
-        <button onClick={() => navigate('/ai-buddy')} className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 hover:border-indigo-400 transition">
+        <button type="button" onClick={() => navigate('/ai-buddy')} className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 hover:border-indigo-400 transition">
           <Sparkles className="w-6 h-6 text-violet-600 mb-2" />
           <h3 className="font-bold">AI Study Buddy</h3>
-          <p className="text-xs text-slate-500 mt-1">Get hints, step-by-step guidance, and exam prep.</p>
+          <p className="text-xs text-slate-500 mt-1">Get structured hints, formulas, code examples, and exam prep.</p>
         </button>
-        <button onClick={() => navigate('/achievements')} className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 hover:border-indigo-400 transition">
-          <Trophy className="w-6 h-6 text-amber-500 mb-2" />
-          <h3 className="font-bold">Badges & Leaderboards</h3>
-          <p className="text-xs text-slate-500 mt-1">Track achievements, Student of the Week, and College Cup.</p>
+        <button type="button" onClick={() => navigate('/campus-intel')} className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 hover:border-indigo-400 transition">
+          <FileSearch className="w-6 h-6 text-emerald-600 mb-2" />
+          <h3 className="font-bold">Campus Intel</h3>
+          <p className="text-xs text-slate-500 mt-1">Analyze college notices, circulars, and deadlines with AI.</p>
         </button>
       </div>
     </div>

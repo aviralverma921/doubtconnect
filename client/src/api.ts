@@ -64,7 +64,11 @@ export async function apiFetch<T = any>(url: string, options: RequestInit = {}):
   if (!res.ok) {
     const err: any = new Error(data.error || `Request failed (${res.status})`);
     err.status = res.status;
+    if (data.code) err.code = data.code;
     if (typeof data.retryAfter === 'number') err.retryAfter = data.retryAfter;
+    if (res.status === 401 && data.code === 'RELEASE_UPDATED' && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('dc:release-logout', { detail: { message: data.error } }));
+    }
     throw err;
   }
   return data as T;

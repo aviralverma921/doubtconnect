@@ -983,16 +983,122 @@ router.get(
   '/direct/threads',
   requireAuth,
   asyncHandler(async (req, res) => {
+    const peerId = String(req.query.peerId || '').trim();
     const msgs = await db.all(
-      `SELECT m.*, u1.full_name AS sender_name, u2.full_name AS recipient_name
+      `SELECT m.*, u1.full_name AS sender_name, u1.username AS sender_username, u1.avatar_url AS sender_avatar,
+              u2.full_name AS recipient_name, u2.username AS recipient_username, u2.avatar_url AS recipient_avatar
        FROM messages m
        JOIN users u1 ON u1.id = m.sender_id
        JOIN users u2 ON u2.id = m.recipient_id
-       WHERE m.doubt_id IS NULL AND (m.sender_id = ? OR m.recipient_id = ?)
+       WHERE m.doubt_id IS NULL
+         AND (
+           (m.sender_id = ? AND m.deleted_for_sender = 0) OR
+           (m.recipient_id = ? AND m.deleted_for_recipient = 0)
+         )
+         ${peerId ? 'AND (m.sender_id = ? OR m.recipient_id = ?)' : ''}
        ORDER BY m.created_at ASC`,
-      [req.user.id, req.user.id]
+      peerId ? [req.user.id, req.user.id, peerId, peerId] : [req.user.id, req.user.id]
     );
-    res.json({ messages: msgs });
+
+    const states = await db.all('SELECT * FROM conversation_states WHERE user_id = ?', [req.user.id]);
+    const clearedMap = new Map(states.map((s) => [s.peer_id, Number(s.cleared_before || 0)]));
+
+    const visible = msgs.filter((m) => {
+      const other = m.sender_id === req.user.id ? m.recipient_id : m.sender_id;
+      const clearedBefore = clearedMap.get(other) || 0;
+      return m.created_at > clearedBefore;
+    });
+
+    res.json({ messages: visible });
+  })
+);
+
+router.get(
+  '/direct/inbox',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const [conns, msgs, states] = await Promise.all([
+      db.all(
+        `SELECT c.*, u1.full_name AS req_name, u1.username AS req_username, u1.avatar_url AS req_avatar, p1.college_name AS req_college,
+                u2.full_name AS rec_name, u2.username AS rec_username, u2.avatar_url AS rec_avatar, p2.college_name AS rec_college
+         FROM connections c
+         JOIN users u1 ON u1.id = c.requester_id
+         LEFT JOIN user_profiles p1 ON p1.user_id = u1.id
+         JOIN users u2 ON u2.id = c.receiver_id
+         LEFT JOIN user_profiles p2 ON p2.user_id = u2.id
+         WHERE (c.requester_id = ? OR c.receiver_id = ?) AND c.status = 'accepted'`,
+        [req.user.id, req.user.id]
+      ),
+      db.all(
+        `SELECT m.*, u1.full_name AS sender_name, u1.username AS sender_username, u1.avatar_url AS sender_avatar,
+                u2.full_name AS recipient_name, u2.username AS recipient_username, u2.avatar_url AS recipient_avatar
+         FROM messages m
+         JOIN users u1 ON u1.id = m.sender_id
+         JOIN users u2 ON u2.id = m.recipient_id
+         WHERE m.doubt_id IS NULL
+           AND ((m.sender_id = ? AND m.deleted_for_sender = 0) OR (m.recipient_id = ? AND m.deleted_for_recipient = 0))
+         ORDER BY m.created_at ASC`,
+        [req.user.id, req.user.id]
+      ),
+      db.all('SELECT * FROM conversation_states WHERE user_id = ?', [req.user.id]),
+    ]);
+
+    const stateMap = new Map(states.map((s) => [s.peer_id, s]));
+    const convMap = new Map();
+
+    for (const c of conns) {
+      const isReq = c.requester_id === req.user.id;
+      const peerId = isReq ? c.receiver_id : c.requester_id;
+      convMap.set(peerId, {
+        peerId,
+        name: isReq ? c.rec_name : c.req_name,
+        username: isReq ? c.rec_username : c.req_username,
+        avatar_url: isReq ? c.rec_avatar : c.req_avatar,
+        college_name: isReq ? c.rec_college : c.req_college,
+        lastMessage: null,
+        lastTimestamp: 0,
+        unreadCount: 0,
+      });
+    }
+
+    for (const m of msgs) {
+      const isSender = m.sender_id === req.user.id;
+      const peerId = isSender ? m.recipient_id : m.sender_id;
+      const st = stateMap.get(peerId);
+      if (st && m.created_at <= Number(st.cleared_before || 0)) continue;
+
+      if (!convMap.has(peerId)) {
+        convMap.set(peerId, {
+          peerId,
+          name: isSender ? m.recipient_name : m.sender_name,
+          username: isSender ? m.recipient_username : m.sender_username,
+          avatar_url: isSender ? m.recipient_avatar : m.sender_avatar,
+          college_name: '',
+          lastMessage: null,
+          lastTimestamp: 0,
+          unreadCount: 0,
+        });
+      }
+      const conv = convMap.get(peerId);
+      conv.lastMessage = m.content;
+      conv.lastTimestamp = m.created_at;
+      if (!isSender && !m.is_read) conv.unreadCount += 1;
+    }
+
+    const conversations = Array.from(convMap.values())
+      .map((conv) => {
+        const st = stateMap.get(conv.peerId);
+        const markedUnread = Boolean(st?.marked_unread);
+        return {
+          ...conv,
+          archived: Boolean(st?.archived),
+          markedUnread,
+          unreadCount: markedUnread && conv.unreadCount === 0 ? 1 : conv.unreadCount,
+        };
+      })
+      .sort((a, b) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0));
+
+    res.json({ conversations });
   })
 );
 
@@ -1003,29 +1109,144 @@ router.post(
     const { recipientId, content } = req.body || {};
     const clean = String(content || '').trim();
     if (!recipientId || !clean) return res.status(400).json({ error: 'Recipient and message are required.' });
+    if (recipientId === req.user.id) return res.status(400).json({ error: 'Cannot message yourself.' });
+    const recipient = await db.get('SELECT id FROM users WHERE id = ?', [recipientId]);
+    if (!recipient) return res.status(404).json({ error: 'Recipient not found.' });
+
     const id = uid('msg');
     const now = Date.now();
-    await db.run('INSERT INTO messages (id, doubt_id, sender_id, recipient_id, content, created_at) VALUES (?, NULL, ?, ?, ?, ?)', [
-      id,
-      req.user.id,
-      recipientId,
-      clean.slice(0, 2000),
-      now,
-    ]);
+    await db.run(
+      'INSERT INTO messages (id, doubt_id, sender_id, recipient_id, content, is_read, deleted_for_sender, deleted_for_recipient, created_at) VALUES (?, NULL, ?, ?, ?, 0, 0, 0, ?)',
+      [id, req.user.id, recipientId, clean.slice(0, 2000), now]
+    );
+    await db.run(
+      `INSERT INTO conversation_states (user_id, peer_id, archived, marked_unread, cleared_before, updated_at)
+       VALUES (?, ?, 0, 0, 0, ?)
+       ON CONFLICT(user_id, peer_id) DO UPDATE SET archived = 0, updated_at = excluded.updated_at`,
+      [recipientId, req.user.id, now]
+    );
+
     const msg = {
       id,
       doubt_id: null,
       sender_id: req.user.id,
       recipient_id: recipientId,
       content: clean.slice(0, 2000),
+      is_read: 0,
       created_at: now,
       sender_name: req.user.full_name,
     };
     emitToUser(recipientId, 'direct_message', msg);
-    await createNotification(recipientId, 'direct_message', `Message from ${req.user.full_name}`, clean.slice(0, 60), {
+    await createNotification(recipientId, 'direct_message', `Message from ${req.user.full_name}`, clean.slice(0, 80), {
       fromId: req.user.id,
+      messageId: id,
     });
     res.status(201).json({ message: msg });
+  })
+);
+
+router.patch(
+  '/direct/messages/:id',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const clean = String(req.body?.content || '').trim();
+    if (!clean) return res.status(400).json({ error: 'Message content cannot be empty.' });
+    const msg = await db.get('SELECT * FROM messages WHERE id = ? AND doubt_id IS NULL', [req.params.id]);
+    if (!msg) return res.status(404).json({ error: 'Message not found' });
+    if (msg.sender_id !== req.user.id) return res.status(403).json({ error: 'You can only edit your own messages.' });
+    const editedAt = Date.now();
+    await db.run('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?', [clean.slice(0, 2000), editedAt, msg.id]);
+    res.json({ ok: true, edited_at: editedAt, content: clean.slice(0, 2000) });
+  })
+);
+
+router.delete(
+  '/direct/messages/:id',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const msg = await db.get('SELECT * FROM messages WHERE id = ? AND doubt_id IS NULL', [req.params.id]);
+    if (!msg) return res.status(404).json({ error: 'Message not found' });
+    if (msg.sender_id !== req.user.id && msg.recipient_id !== req.user.id) {
+      return res.status(403).json({ error: 'Access denied' });
+    }
+    if (msg.sender_id === req.user.id) {
+      await db.run('UPDATE messages SET deleted_for_sender = 1 WHERE id = ?', [msg.id]);
+    }
+    if (msg.recipient_id === req.user.id) {
+      await db.run('UPDATE messages SET deleted_for_recipient = 1 WHERE id = ?', [msg.id]);
+    }
+    res.json({ ok: true });
+  })
+);
+
+router.post(
+  '/direct/conversations/:peerId/read',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const peerId = req.params.peerId;
+    await db.run('UPDATE messages SET is_read = 1 WHERE doubt_id IS NULL AND sender_id = ? AND recipient_id = ?', [
+      peerId,
+      req.user.id,
+    ]);
+    await db.run(
+      `INSERT INTO conversation_states (user_id, peer_id, archived, marked_unread, cleared_before, updated_at)
+       VALUES (?, ?, 0, 0, 0, ?)
+       ON CONFLICT(user_id, peer_id) DO UPDATE SET marked_unread = 0, updated_at = excluded.updated_at`,
+      [req.user.id, peerId, Date.now()]
+    );
+    await db.run(
+      "UPDATE notifications SET is_read = 1 WHERE user_id = ? AND sender_id = ? AND type = 'direct_message'",
+      [req.user.id, peerId]
+    );
+    res.json({ ok: true });
+  })
+);
+
+router.post(
+  '/direct/conversations/:peerId/unread',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    await db.run(
+      `INSERT INTO conversation_states (user_id, peer_id, archived, marked_unread, cleared_before, updated_at)
+       VALUES (?, ?, 0, 1, 0, ?)
+       ON CONFLICT(user_id, peer_id) DO UPDATE SET marked_unread = 1, updated_at = excluded.updated_at`,
+      [req.user.id, req.params.peerId, Date.now()]
+    );
+    res.json({ ok: true });
+  })
+);
+
+router.post(
+  '/direct/conversations/:peerId/archive',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const cur = await db.get('SELECT archived FROM conversation_states WHERE user_id = ? AND peer_id = ?', [
+      req.user.id,
+      req.params.peerId,
+    ]);
+    const nextArchived = req.body?.archived !== undefined ? (req.body.archived ? 1 : 0) : cur?.archived ? 0 : 1;
+    await db.run(
+      `INSERT INTO conversation_states (user_id, peer_id, archived, marked_unread, cleared_before, updated_at)
+       VALUES (?, ?, ?, 0, 0, ?)
+       ON CONFLICT(user_id, peer_id) DO UPDATE SET archived = excluded.archived, updated_at = excluded.updated_at`,
+      [req.user.id, req.params.peerId, nextArchived, Date.now()]
+    );
+    res.json({ ok: true, archived: Boolean(nextArchived) });
+  })
+);
+
+router.delete(
+  '/direct/conversations/:peerId',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const now = Date.now();
+    await db.run(
+      `INSERT INTO conversation_states (user_id, peer_id, archived, marked_unread, cleared_before, updated_at)
+       VALUES (?, ?, 0, 0, ?, ?)
+       ON CONFLICT(user_id, peer_id) DO UPDATE SET cleared_before = excluded.cleared_before, marked_unread = 0, updated_at = excluded.updated_at`,
+      [req.user.id, req.params.peerId, now, now]
+    );
+    res.json({ ok: true });
   })
 );
 

@@ -48,6 +48,7 @@ export const LoginPage: React.FC<{
   const [tgLoading, setTgLoading] = useState(false);
   const [tgVisible, setTgVisible] = useState(false);
   const [error, setError] = useState('');
+  const [releaseNotice, setReleaseNotice] = useState('');
   const [providers, setProviders] = useState<Providers | null>(null);
 
   useEffect(() => {
@@ -55,6 +56,9 @@ export const LoginPage: React.FC<{
     const params = new URLSearchParams(window.location.search);
     const err = params.get('error');
     if (err) setError(`Authentication error: ${err.replace(/_/g, ' ')}`);
+    if (params.get('reason') === 'release_updated') {
+      setReleaseNotice('Welcome to the updated DoubtConnect! Please log in again to continue.');
+    }
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -113,6 +117,13 @@ export const LoginPage: React.FC<{
           <h1 className="text-2xl font-bold mt-4 text-slate-900 dark:text-white">Welcome back</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Sign in to your student account</p>
         </div>
+
+        {releaseNotice && (
+          <div className="mb-4 flex items-start gap-2.5 p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-indigo-800 dark:text-indigo-200 text-sm">
+            <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <span>{releaseNotice}</span>
+          </div>
+        )}
 
         {error && (
           <div className="mb-4 flex items-start gap-2.5 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-sm">

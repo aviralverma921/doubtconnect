@@ -13,6 +13,7 @@ const {
   verifyTelegramAuth,
 } = require('../security');
 const { isEmailConfigured, buildOtpEmailHtml, sendMail } = require('../mailer');
+const { CURRENT_WHATS_NEW_VERSION, getCurrentReleaseId, getWhatsNewConfig } = require('../release');
 
 const router = express.Router();
 const APP_URL = () => process.env.APP_URL || 'http://localhost:3000';
@@ -164,6 +165,12 @@ async function ensureProfileAndGamification(userId, opts = {}) {
       userId,
       new Date().toISOString().slice(0, 10),
     ]);
+    await db.run(
+      `INSERT INTO user_tours (user_id, onboarding_completed, onboarding_skipped, onboarding_step, last_seen_release, last_seen_whats_new_version, whats_new_skipped, updated_at)
+       VALUES (?, 0, 0, 0, ?, ?, 0, ?)
+       ON CONFLICT (user_id) DO NOTHING`,
+      [userId, getCurrentReleaseId(), CURRENT_WHATS_NEW_VERSION, now]
+    );
   }
 }
 
@@ -312,13 +319,41 @@ router.get('/providers', (_req, res) => {
 router.get(
   '/me',
   asyncHandler(async (req, res) => {
-    if (!req.user) return res.json({ user: null });
+    if (!req.user) {
+      if (req.sessionInvalidatedByRelease) {
+        return res.json({
+          user: null,
+          releaseLogout: true,
+          message: 'Welcome to the updated DoubtConnect! Please log in again to continue.',
+        });
+      }
+      return res.json({ user: null });
+    }
     const profile = await db.get('SELECT * FROM user_profiles WHERE user_id = ?', [req.user.id]);
     const gamification = await db.get('SELECT * FROM user_gamification WHERE user_id = ?', [req.user.id]);
     const unreadRow = await db.get('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND is_read = 0', [
       req.user.id,
     ]);
-    res.json({ user: req.user, profile, gamification, unreadNotifications: unreadRow?.c || 0 });
+    let tour = await db.get('SELECT * FROM user_tours WHERE user_id = ?', [req.user.id]);
+    if (!tour) {
+      const now = Date.now();
+      await db.run(
+        `INSERT INTO user_tours (user_id, onboarding_completed, onboarding_skipped, onboarding_step, last_seen_release, last_seen_whats_new_version, whats_new_skipped, updated_at)
+         VALUES (?, 1, 0, 0, ?, '', 0, ?)
+         ON CONFLICT (user_id) DO NOTHING`,
+        [req.user.id, getCurrentReleaseId(), now]
+      );
+      tour = await db.get('SELECT * FROM user_tours WHERE user_id = ?', [req.user.id]);
+    }
+    res.json({
+      user: req.user,
+      profile,
+      gamification,
+      unreadNotifications: unreadRow?.c || 0,
+      tour,
+      whatsNew: getWhatsNewConfig(),
+      currentRelease: getCurrentReleaseId(),
+    });
   })
 );
 

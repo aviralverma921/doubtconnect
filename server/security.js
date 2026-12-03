@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const { db } = require('./db');
+const { getCurrentReleaseId } = require('./release');
 
 const DEV_FALLBACK_SECRET = 'dev-only-insecure-secret-change-in-env';
 const INSECURE_DEFAULTS = new Set([
@@ -38,27 +39,37 @@ function hashToken(val) {
   return crypto.createHash('sha256').update(String(val)).digest('hex');
 }
 
-function signSession(userId, rememberMe = false) {
+function signSession(userId, rememberMe = false, releaseOverride) {
   const exp = Date.now() + (rememberMe ? 30 : 1) * 24 * 60 * 60 * 1000;
-  const payload = Buffer.from(JSON.stringify({ uid: userId, exp })).toString('base64url');
+  const rel = releaseOverride || getCurrentReleaseId();
+  const payload = Buffer.from(JSON.stringify({ uid: userId, exp, rel })).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   return { token: `${payload}.${sig}`, maxAge: (rememberMe ? 30 : 1) * 24 * 60 * 60 * 1000 };
 }
 
-function verifySession(token) {
-  if (!token || !token.includes('.')) return null;
+function verifySessionDetailed(token) {
+  if (!token || !token.includes('.')) return { valid: false, reason: 'invalid' };
   const [payload, sig] = token.split('.');
   const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   const a = Buffer.from(sig);
   const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { valid: false, reason: 'invalid' };
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (!data.uid || Date.now() > data.exp) return null;
-    return data;
+    if (!data.uid || Date.now() > data.exp) return { valid: false, reason: 'expired' };
+    const currentRelease = getCurrentReleaseId();
+    if (!data.rel || data.rel !== currentRelease) {
+      return { valid: false, reason: 'release_updated', uid: data.uid };
+    }
+    return { valid: true, data };
   } catch {
-    return null;
+    return { valid: false, reason: 'invalid' };
   }
+}
+
+function verifySession(token) {
+  const result = verifySessionDetailed(token);
+  return result.valid ? result.data : null;
 }
 
 function parseCookies(req) {
@@ -86,16 +97,22 @@ function clearSessionCookie(res) {
   res.clearCookie(COOKIE_NAME, { path: '/' });
 }
 
-async function attachUser(req, _res, next) {
+async function attachUser(req, res, next) {
   try {
     const cookies = parseCookies(req);
-    const sess = verifySession(cookies[COOKIE_NAME]);
-    if (sess) {
-      const user = await db.get(
-        'SELECT id, email, username, full_name, role, provider, telegram_id, email_verified, avatar_url, created_at FROM users WHERE id = ?',
-        [sess.uid]
-      );
-      if (user) req.user = user;
+    const rawToken = cookies[COOKIE_NAME];
+    if (rawToken) {
+      const check = verifySessionDetailed(rawToken);
+      if (check.valid) {
+        const user = await db.get(
+          'SELECT id, email, username, full_name, role, provider, telegram_id, email_verified, avatar_url, created_at FROM users WHERE id = ?',
+          [check.data.uid]
+        );
+        if (user) req.user = user;
+      } else if (check.reason === 'release_updated') {
+        req.sessionInvalidatedByRelease = true;
+        clearSessionCookie(res);
+      }
     }
     next();
   } catch (err) {
@@ -104,7 +121,15 @@ async function attachUser(req, _res, next) {
 }
 
 function requireAuth(req, res, next) {
-  if (!req.user) return res.status(401).json({ error: 'Authentication required' });
+  if (!req.user) {
+    if (req.sessionInvalidatedByRelease) {
+      return res.status(401).json({
+        error: 'Welcome to the updated DoubtConnect! Please log in again to continue.',
+        code: 'RELEASE_UPDATED',
+      });
+    }
+    return res.status(401).json({ error: 'Authentication required' });
+  }
   next();
 }
 
@@ -141,7 +166,9 @@ module.exports = {
   verifyPassword,
   hashToken,
   parseCookies,
+  signSession,
   verifySession,
+  verifySessionDetailed,
   setSessionCookie,
   clearSessionCookie,
   attachUser,
