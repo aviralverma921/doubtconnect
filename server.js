@@ -16,6 +16,7 @@ const gamesRoutes = require('./server/routes/games');
 const gamificationRoutes = require('./server/routes/gamification');
 const doubtsRoutes = require('./server/routes/doubts');
 const aiRoutes = require('./server/routes/ai');
+const notice2actionRoutes = require('./server/routes/notice2action');
 const learningRoutes = require('./server/routes/learning');
 
 const PORT = process.env.PORT || 3000;
@@ -123,6 +124,7 @@ app.use('/api/games', gamesRoutes);
 app.use('/api/gamification', gamificationRoutes);
 app.use('/api/doubts', doubtsRoutes);
 app.use('/api/ai', aiRoutes);
+app.use('/api/notice2action', notice2actionRoutes);
 app.use('/api/learning', learningRoutes);
 
 app.use('/uploads', express.static(UPLOAD_DIR));

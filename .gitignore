@@ -14,3 +14,6 @@ data/*.json
 !data/seed-indian-colleges.json
 
 *.tsbuildinfo
+
+# Local database backups
+backups/

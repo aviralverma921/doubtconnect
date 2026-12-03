@@ -89,6 +89,7 @@ async function run() {
 
   // If testing against PostgreSQL, clean test tables in safe reverse FK order before running
   if (db.isPg) {
+    await db.run('DELETE FROM notice_documents');
     await db.run('DELETE FROM contribution_streaks');
     await db.run('DELETE FROM content_reports');
     await db.run('DELETE FROM xp_transactions');
@@ -1053,6 +1054,133 @@ async function run() {
         JSON.stringify(beforeCounts) === JSON.stringify(afterCounts),
         're-running migrations does not duplicate or delete users, doubts, answers, or badges'
       );
+
+      // 16. Notice2Action AI Backend Foundation Tests (Mocked Gemini, zero quota consumed)
+      const n2aUnauth = await req('POST', '/api/notice2action/analyze', { noticeText: 'Exam registration closes on 15 Dec 2026.' });
+      const n2aDocsUnauth = await req('GET', '/api/notice2action/documents');
+      ok(n2aUnauth.status === 401 && n2aDocsUnauth.status === 401, 'Notice2Action AI rejects unauthenticated requests');
+
+      // Invalid document input (empty / too short)
+      const n2aEmpty = await req('POST', '/api/notice2action/analyze', { noticeText: 'short' }, stuCookie);
+      ok(n2aEmpty.status === 400, 'Notice2Action AI rejects empty or too-short notice input');
+
+      // Invalid file extension / MIME type
+      const badExtFd = new FormData();
+      badExtFd.append('file', new Blob(['echo hi'], { type: 'application/x-msdownload' }), 'malware.exe');
+      const badExtRes = await fetch(base + '/api/notice2action/analyze', {
+        method: 'POST',
+        headers: { Cookie: stuCookie },
+        body: badExtFd,
+      });
+      ok(badExtRes.status === 400, 'Notice2Action AI rejects unsupported file types');
+
+      // Spoofed PDF extension with invalid magic-byte signature
+      const spoofPdfFd = new FormData();
+      spoofPdfFd.append('file', new Blob(['NOT_A_REAL_PDF_HEADER'], { type: 'application/pdf' }), 'fake.pdf');
+      const spoofPdfRes = await fetch(base + '/api/notice2action/analyze', {
+        method: 'POST',
+        headers: { Cookie: stuCookie },
+        body: spoofPdfFd,
+      });
+      ok(spoofPdfRes.status === 400, 'Notice2Action AI rejects spoofed file signature');
+
+      // Oversized file (> 8 MB)
+      const bigBuf = new Uint8Array(8 * 1024 * 1024 + 100);
+      bigBuf.set([0x25, 0x50, 0x44, 0x46, 0x2d]);
+      const bigFd = new FormData();
+      bigFd.append('file', new Blob([bigBuf], { type: 'application/pdf' }), 'huge.pdf');
+      const bigRes = await fetch(base + '/api/notice2action/analyze', {
+        method: 'POST',
+        headers: { Cookie: stuCookie },
+        body: bigFd,
+      });
+      ok(bigRes.status === 413, 'Notice2Action AI rejects files larger than 8 MB');
+
+      // Valid text analysis + persistence + ownership checks
+      setGeminiTestHandler(async ({ attachments }) => ({
+        text: JSON.stringify({
+          title: 'End-Semester Exam Form Notice',
+          organisation: 'Lovely Professional University',
+          category: 'Examination',
+          summary: 'Students must submit exam forms before 15 Dec 2026.',
+          language: 'English',
+          deadlines: ['15 Dec 2026'],
+          eventDates: [],
+          eligibility: ['All B.Tech CSE students'],
+          requiredDocuments: ['University ID Card'],
+          applicationLinks: [],
+          contactInformation: [],
+          actionItems: ['Submit exam form before 15 Dec 2026'],
+          importantWarnings: ['Late fee applies after deadline'],
+          missingInformation: ['Application portal URL not stated in notice'],
+          confidence: attachments?.length ? 'high' : 'medium',
+        }),
+        model: 'gemini-3.5-flash-lite',
+        provider: 'gemini (gemini-3.5-flash-lite)',
+      }));
+
+      const n2aTextRes = await req(
+        'POST',
+        '/api/notice2action/analyze',
+        { noticeText: 'End-Semester Exam Form Notice: All B.Tech CSE students must submit exam forms by 15 Dec 2026 with University ID Card.' },
+        stuCookie
+      );
+      ok(
+        n2aTextRes.status === 201 &&
+          n2aTextRes.data.analysis.title === 'End-Semester Exam Form Notice' &&
+          n2aTextRes.data.analysis.deadlines.includes('15 Dec 2026') &&
+          n2aTextRes.data.analysis.missingInformation.length === 1 &&
+          Boolean(n2aTextRes.data.document?.id),
+        'Notice2Action AI analyzes valid text and persists structured JSON'
+      );
+      const n2aDocId = n2aTextRes.data.document.id;
+
+      // Valid multimodal PDF upload
+      const validPdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
+      const pdfFd = new FormData();
+      pdfFd.append('file', new Blob([validPdfBytes], { type: 'application/pdf' }), 'circular.pdf');
+      const pdfRes = await fetch(base + '/api/notice2action/analyze', {
+        method: 'POST',
+        headers: { Cookie: stuCookie },
+        body: pdfFd,
+      });
+      const pdfJson = await pdfRes.json();
+      ok(pdfRes.status === 201 && pdfJson.analysis.confidence === 'high', 'Notice2Action AI accepts valid PDF and passes inlineData');
+
+      // User ownership restrictions (helperCookie cannot read or delete stuCookie's notice document)
+      const otherGet = await req('GET', `/api/notice2action/documents/${n2aDocId}`, null, helperCookie);
+      const otherDel = await req('DELETE', `/api/notice2action/documents/${n2aDocId}`, null, helperCookie);
+      const ownerGet = await req('GET', `/api/notice2action/documents/${n2aDocId}`, null, stuCookie);
+      ok(
+        otherGet.status === 403 && otherDel.status === 403 && ownerGet.status === 200,
+        'Notice2Action documents enforce strict user ownership'
+      );
+
+      // Malformed JSON response from Gemini handled cleanly (502)
+      setGeminiTestHandler(async () => ({ text: 'Not valid JSON {{{', model: 'gemini-3.5-flash-lite', provider: 'gemini' }));
+      const n2aMalformed = await req(
+        'POST',
+        '/api/notice2action/analyze',
+        { noticeText: 'Scholarship circular for 2026-27 academic year, apply with income certificate.' },
+        stuCookie
+      );
+      ok(n2aMalformed.status === 502, 'Notice2Action AI handles malformed JSON response cleanly');
+
+      // Gemini API error handled cleanly without exposing credentials
+      setGeminiTestHandler(async () => {
+        const e = new Error('AI service is temporarily unavailable. Please try again shortly.');
+        e.status = 503;
+        throw e;
+      });
+      const n2aErr = await req(
+        'POST',
+        '/api/notice2action/analyze',
+        { noticeText: 'Hostel allotment circular: submit preferences by Friday 5 PM.' },
+        stuCookie
+      );
+      ok(n2aErr.status === 503 && !JSON.stringify(n2aErr.data).includes('GEMINI_API_KEY'), 'Notice2Action AI handles Gemini API errors safely');
+
+      setGeminiTestHandler(defaultGeminiMock);
     } catch (e) {
       console.error('TEST ERROR:', e);
       fail++;

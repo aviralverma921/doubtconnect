@@ -21,11 +21,13 @@ import {
   X,
   ArrowRight,
   ShieldAlert,
+  FileSearch,
 } from 'lucide-react';
 import { apiFetch, Gamification, User, UserProfile } from './api';
 import { ForgotPasswordPage, LoginPage, RegisterPage } from './components/AuthPages';
 import { CommunityPage } from './components/CommunityPage';
 import { BrainGymPage } from './components/BrainGymPage';
+import { CampusIntelPage } from './components/CampusIntelPage';
 import { AiBuddyPage, AskDoubtPage, DoubtsListAndDetailPage } from './components/DoubtConnectPages';
 import { AchievementsAndLeaderboardsPage } from './components/GamificationPages';
 import { AboutPage, PrivacyPolicyPage, TermsPage } from './components/LegalPages';
@@ -46,6 +48,7 @@ type Route =
   | '/helpers'
   | '/community'
   | '/ai-buddy'
+  | '/campus-intel'
   | '/brain-gym'
   | '/learning'
   | '/messages'
@@ -232,6 +235,7 @@ export function App() {
     { id: '/helpers', label: 'Find Helpers', icon: Users },
     { id: '/community', label: 'College Community', icon: Building2 },
     { id: '/ai-buddy', label: 'AI Study Buddy', icon: Sparkles },
+    { id: '/campus-intel', label: 'Campus Intel', icon: FileSearch },
     { id: '/brain-gym', label: 'Brain Gym', icon: Brain },
     { id: '/learning', label: 'My Learning', icon: BookOpen },
     { id: '/messages', label: 'Messages', icon: MessageSquare },
@@ -308,6 +312,7 @@ export function App() {
           )}
           {currentPath === '/community' && <CommunityPage />}
           {currentPath === '/ai-buddy' && <AiBuddyPage onBadgesUnlocked={handleBadges} />}
+          {currentPath === '/campus-intel' && <CampusIntelPage />}
           {currentPath === '/brain-gym' && <BrainGymPage onBadgesUnlocked={handleBadges} />}
           {currentPath === '/learning' && <MyLearningPage onBadgesUnlocked={handleBadges} />}
           {currentPath === '/messages' && <MessagesPage user={user} />}
@@ -353,6 +358,9 @@ const DashboardHome: React.FC<{
         <div className="flex gap-2.5">
           <button onClick={() => navigate('/ask')} className="px-4 py-2.5 rounded-xl bg-white text-indigo-700 font-semibold text-sm">
             + Ask a Doubt
+          </button>
+          <button onClick={() => navigate('/campus-intel')} className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-sm">
+            Campus Intel
           </button>
           <button onClick={() => navigate('/brain-gym')} className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-semibold text-sm">
             Play Brain Gym

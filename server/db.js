@@ -441,6 +441,18 @@ const SCHEMA_STATEMENTS = (pgMode) => {
       minutes INTEGER NOT NULL,
       created_at ${INT_TS} NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS notice_documents (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT 'General',
+      original_filename TEXT DEFAULT '',
+      mime_type TEXT DEFAULT '',
+      extracted_content TEXT DEFAULT '',
+      analysis_json TEXT NOT NULL,
+      created_at ${INT_TS} NOT NULL,
+      updated_at ${INT_TS} NOT NULL
+    )`,
     'CREATE INDEX IF NOT EXISTS idx_users_provider ON users(provider, provider_id)',
     'CREATE INDEX IF NOT EXISTS idx_profiles_college ON user_profiles(college_id)',
     'CREATE INDEX IF NOT EXISTS idx_tokens_email_type ON auth_tokens(email, type)',
@@ -455,6 +467,7 @@ const SCHEMA_STATEMENTS = (pgMode) => {
     'CREATE INDEX IF NOT EXISTS idx_xp_tx_user ON xp_transactions(user_id, created_at DESC)',
     'CREATE INDEX IF NOT EXISTS idx_reports_status ON content_reports(status, created_at DESC)',
     'CREATE INDEX IF NOT EXISTS idx_streaks_user_date ON contribution_streaks(user_id, activity_date DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_notice_docs_user ON notice_documents(user_id, created_at DESC)',
   ];
 };
 
